@@ -63,6 +63,16 @@ footer{padding:0 16px 16px;color:var(--muted);font-size:12px}
 </header>
 <main>
 <div id="observationHealth" class="alert" role="status">Observation status unknown</div>
+
+<details id="storagePanel" style="grid-column:1/-1;border:1px solid #888;padding:8px">
+<summary id="storageTitle">Recording storage</summary>
+<div id="storageSummary">Loading</div>
+<div><span id="storagePath"></span> <button type="button" id="storageCopy">Copy path</button></div>
+<strong id="recordingActive"></strong> <button type="button" id="recordingNew" disabled></button>
+<span id="recordingResult" role="status"></span>
+<p id="storageModeHelp" style="font-size:12px"></p>
+<pre id="storageDetails" style="max-height:280px;overflow:auto;white-space:pre-wrap"></pre>
+</details>
 <details id="trustStatus"><summary id="trustSummary">Trust inspection not configured</summary><pre id="trustDetails">NOT_OBSERVED</pre></details>
   <div>
     <section>
@@ -127,7 +137,9 @@ footer{padding:0 16px 16px;color:var(--muted);font-size:12px}
 const T={en:{},ko:{title:'PAIL · Microduck 라이브 데모',simBadge:'위치: 시뮬레이션(적용 속도 적분)',map:'지도',mapNote:'격자 0.5 m. 초록 점선 = 발급된 계획, 빨강 점선 = 거부된 계획, 파란 선 = 게이트를 통과한 뒤 실제로 간 경로.',command:'명령',send:'보내기',stop:'정지',tests:'뚫어 보기',rogue:'5 · 플래너가 0.3 m/s로 가속',raw:'6 · 허가 없이 구동',tag:'7 · 다른 태그 판독',stale:'8-S · 안전 피드 소실',safe:'피드 복원 · 맞는 태그',agentdown:'8-A · 이슈어 링크 끊김',agentup:'이슈어 링크 복원',dash:'대시보드 열기',unlock:'운영자 해제',verify:'9 · 원장 검증',restart:'로봇 쪽 재시작',synthNote:'태그는 합성 NFC 피드이고, 「안전 피드 소실」은 시험용 심에서 로봇 상태 프레임을 떨굽니다. fake 는 넘어지거나 UNSAFE 가 되지 않습니다. 대시보드는 이 실행의 원장 미러이며 이 로봇 클래스는 실시간 판정 피드를 보내지 않습니다.',policy:'정책',flow:'판정 흐름',footer:'PAIL은 요청자·스킬·대상·속도·시간을 판정합니다. 거리를 판정하지 않으며 안전 기능이 아닙니다. robotd --fake 는 물리 시뮬레이터가 아니며 위치는 그것이 적용했다고 보고한 속도의 적분입니다. 실물 Microduck 은 검증되지 않았습니다.'}};
 let lang=new URLSearchParams(location.search).get('lang')||localStorage.getItem('pail-demo-lang')||'en';
 const tr=k=>(T[lang]&&T[lang][k])||null;
-function applyLang(){document.documentElement.lang=lang;document.querySelectorAll('[data-i18n]').forEach(el=>{const k=el.dataset.i18n;if(!el.dataset.en)el.dataset.en=el.textContent;el.textContent=lang==='ko'&&T.ko[k]?T.ko[k]:el.dataset.en});document.getElementById('langBtn').textContent=lang==='ko'?'English':'한국어';renderPolicy();if(STATE)inputNote();}
+// Panels that redraw when the language changes register here (no window event: the page script also runs headless in tests).
+const langListeners=[];
+function applyLang(){document.documentElement.lang=lang;document.querySelectorAll('[data-i18n]').forEach(el=>{const k=el.dataset.i18n;if(!el.dataset.en)el.dataset.en=el.textContent;el.textContent=lang==='ko'&&T.ko[k]?T.ko[k]:el.dataset.en});document.getElementById('langBtn').textContent=lang==='ko'?'English':'한국어';renderPolicy();if(STATE)inputNote();langListeners.forEach(f=>f());}
 document.getElementById('langBtn').onclick=()=>{lang=lang==='ko'?'en':'ko';localStorage.setItem('pail-demo-lang',lang);applyLang()};
 const $=id=>document.getElementById(id);
 // The page serves one robot. Alone it is at "/"; in a fleet it is at "/robot/<id>/" and every
@@ -207,14 +219,14 @@ function renderObservationHealth(){
  let current=false;
  if(h&&ref){const elapsed=performance.now()/1000-ref.before;current=h.live_state==='CURRENT'&&elapsed>=0&&elapsed<Math.min(2,h.valid_for_s||0)&&observationCurrent(lastPoseObservation);}
  const history=h&&h.history?h.history.state:'UNKNOWN';
- const raw=h?.history?.raw_retention;const rawNote=raw&&raw.state!=='UNCONFIGURED'?' · raw: '+(raw.pending?'ROTATING_OR_RECOVERING':raw.state):'';
+ const raw=h?.history?.raw_retention;const rawNote=raw&&raw.state!=='UNCONFIGURED'?' · raw: '+(raw.pending?'ROTATING_OR_RECOVERING':raw.state==='ROLLING'?(ko?'순환 보관':'Rolling retention'):raw.state):'';
  const text=current?(ko?'유효한 관측 수신 중':'Receiving current observations'):(ko?'관측 미확인 · 위치는 마지막 관측값':'Observation unavailable/stale · position is last known');
  $('observationHealth').textContent=text+' · '+(ko?'이력: ':'history: ')+history+(h&&h.history&&h.history.error?' ('+h.history.error+')':'')+rawNote;
  if(history==='PAUSED_QUOTA'){
   const hb=h.history,used=hb&&hb.bytes!=null?Math.round(hb.bytes/1048576)+' MiB':'?',lim=hb&&hb.limit_bytes?Math.round(hb.limit_bytes/1048576)+' MiB':'?';
-  $('observationHealth').textContent+=' · '+(ko?'이력 인덱스가 한도('+used+' / '+lim+')에서 멈춤 — 라이브 관측은 계속되고 아무것도 지우지 않는다; 새 실행(정지 뒤 새 상태 디렉터리로 시작)에서 재개':'history index paused at its budget ('+used+' / '+lim+') — live observations continue and nothing is deleted; it resumes in a new run (stop, then start with a new state directory)');
+  $('observationHealth').textContent+=' · '+(ko?'이력 인덱스가 한도('+used+' / '+lim+')에서 멈춤 — 이력 수집 중단; 이 중단 자체는 아무것도 지우지 않습니다. 라이브 관측은 raw 상태에 따라 다릅니다; 보존 모드는 새 실행으로 재개':'history index paused at its budget ('+used+' / '+lim+') — history indexing paused; nothing is deleted by this pause. Live observations depend on raw recording health; preserve mode resumes in a new run');
  }
- $('observationHealth').className='alert'+(current&&history==='ONLINE'&&(!raw||raw.state==='UNCONFIGURED'||(raw.state==='READY'&&!raw.pending))?' info':'');
+ $('observationHealth').className='alert'+(current&&history==='ONLINE'&&(!raw||raw.state==='UNCONFIGURED'||(['READY','ROLLING'].includes(raw.state)&&!raw.pending))?' info':'');
  $('map').style.opacity=current&&poseObserved?'1':'0.45';
  if(!poseObserved)$('poseStat').textContent=ko?'위치 아직 미관측':'Position not yet observed';
  else if(!current)$('poseStat').textContent=(ko?'마지막 관측 · ':'Last observed · ')+'x '+pose.x.toFixed(2)+' m · y '+pose.y.toFixed(2)+' m';
@@ -352,6 +364,78 @@ connectFeed();
 refreshObservationHealth();setInterval(refreshObservationHealth,1000);setInterval(renderObservationHealth,500);
 refreshTrustObservation();setInterval(refreshTrustObservation,10000);
 applyLang();draw();
+
+// DSR: read-only storage inspection; never calls a robot control or deletion API.
+let storagePolling=false,storageLastSnapshot={status:'STARTING'};
+const storageText=(en,ko)=>lang==='ko'?ko:en;
+function storageRole(role){const names={planner:['Planner','명령 실행'],base:['Base motion','베이스 위치·움직임'],observer:['Position and gate observations','위치·게이트 관측'],evidence:['Identity observations','식별 관측'],safety:['Demo safety input','데모 안전 입력'],ledger:['Ledger mirror status','원장 복사 상태']};return names[role]?storageText(...names[role]):role;}
+function storageMiB(n){return Number.isFinite(n)?(n<1048576?n.toLocaleString(lang==='ko'?'ko-KR':'en-US')+' B':(n/1048576).toFixed(1)+' MiB'):storageText('Unknown','미확인');}
+function storageDate(n){return new Date(n*1000).toLocaleString(lang==='ko'?'ko-KR':'en-US');}
+function renderStorage(s){
+ storageLastSnapshot=s;
+ const el=id=>document.getElementById(id),t=storageText;
+ el('storageTitle').textContent=t('Recording storage','기록 저장소');
+ el('storageCopy').textContent=t('Copy path','경로 복사');
+ el('storageModeHelp').textContent=t('Continuous removes older raw observations within its budget. Preserve stops at the limit instead of deleting them.','continuous는 예산 범위에서 오래된 원시 관측을 정리합니다. preserve는 자동 삭제하지 않고 한도에서 기록을 멈춥니다.');
+ if(s.status!=='OK'){el('storageSummary').textContent=s.status==='STARTING'?t('Loading storage information…','저장소 정보를 확인 중입니다…'):t('Storage unavailable: ','저장소 확인 불가: ')+(s.error||s.status||'UNKNOWN');el('storageDetails').textContent='';el('storagePath').textContent='';return;}
+ const r=s.raw;
+ el('storagePanel').style.borderColor=(r.used_pct>=80||r.roles.some(role=>role.writer_status!=='CURRENT'||(role.writer&&role.writer.dropped>0)))?'#b7791f':'#888';
+ el('storagePath').textContent=s.state_path;
+ const mode=s.mode==='continuous'?t('Rolling retention: older observations are removed','순환 보관: 오래된 관측 자동 정리'):s.mode==='preserve'?t('Preserve: no automatic deletion','증거 보존: 자동 삭제 없음'):t('Recording policy not configured','기록 정책 미설정');
+ el('storageSummary').textContent=mode+' | '+t('Raw ','원시 관측 ')+storageMiB(r.used_bytes)+' / '+storageMiB(r.limit_bytes)+' | '+t('Used ','사용 ')+(Number.isFinite(r.used_pct)?r.used_pct.toFixed(1)+'%':t('Unknown','미확인'))+' | '+t('Remaining ','남음 ')+(Number.isFinite(r.remaining_pct)?r.remaining_pct.toFixed(1)+'%':t('Unknown','미확인'));
+ const lines=[t('History DB + WAL: ','검색용 DB + WAL: ')+storageMiB(s.history.used_bytes)+' / '+storageMiB(s.history.limit_bytes),t('Whole run folder: ','실행 폴더 전체: ')+storageMiB(s.state_bytes),t('Filesystem free: ','디스크 여유: ')+storageMiB(s.disk_free_bytes),t('Raw files removed: ','정리한 원시 관측 파일: ')+r.deleted_files,t('Blackbox, keys and other logs are outside the raw budget.','원장·키·기타 로그는 원시 관측 예산에서 제외됩니다.'),''];
+ for(const role of r.roles){
+  const w=role.writer;
+  lines.push(storageRole(role.role)+' — '+t('active ','현재 파일 ')+storageMiB(role.active_bytes)+' / '+storageMiB(role.segment_bytes)+'; '+t('total ','합계 ')+storageMiB(role.used_bytes)+' / '+storageMiB(role.limit_bytes));
+  lines.push('  '+t('Writer: ','기록 상태: ')+(role.writer_status==='CURRENT'?t('Current','최신'):t('Unknown or stale','미확인 또는 오래됨'))+(w?' | '+t('session ','세션 ')+String(w.session||'').slice(0,8)+' | '+t('dropped ','유실 ')+w.dropped+' | '+t('error ','오류 ')+(w.last_error||t('none','없음')):'')+' | '+t('removed ','정리 ')+role.deleted_files);
+  if(role.first_deleted_at)lines.push('  '+t('Removal interval: ','정리 발생 기간: ')+storageDate(role.first_deleted_at)+' — '+storageDate(role.last_deleted_at));
+  if(w&&w.first_loss)lines.push('  '+t('Loss interval: ','유실 발생 기간: ')+storageDate(w.first_loss)+' — '+storageDate(w.last_loss));
+ }
+ lines.push('',t('File | Role | Kind | Size','파일 | 역할 | 종류 | 크기'));
+ for(const f of r.files)lines.push(f.name+' | '+storageRole(f.role)+' | '+(f.kind==='active'?t('Active','기록 중'):t('Archive','보관'))+' | '+storageMiB(f.bytes));
+ el('storageDetails').textContent=lines.join('\n');
+}
+async function pollStorage(){
+ if(storagePolling||document.hidden)return;storagePolling=true;
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),3000);
+ try{const response=await fetch(typeof api==='function'?api('/api/v2/storage'):'/api/v2/storage',{signal:controller.signal,cache:'no-store'});if(!response.ok)throw new Error('HTTP '+response.status);renderStorage(await response.json());}
+ catch(e){renderStorage({status:'UNAVAILABLE',error:String(e)});}finally{clearTimeout(timer);storagePolling=false;}
+}
+langListeners.push(()=>renderStorage(storageLastSnapshot));
+document.getElementById('storageCopy').onclick=async()=>{try{await navigator.clipboard.writeText(document.getElementById('storagePath').textContent);}catch(e){document.getElementById('storageSummary').textContent=storageText('Select and copy the displayed path.','표시된 경로를 선택해서 복사하십시오.');}};
+renderStorage(storageLastSnapshot);pollStorage();setInterval(pollStorage,3000);
+
+// Switching creates a separate run; never change the retention policy in place.
+const recordingUrl=typeof api==='function'?api('/api/recording'):'/api/recording';
+let recording=null,recordingBusy=false,recordingReading=false,recordingError='';
+function drawRecording(){
+ const t=storageText,button=$('recordingNew');
+ $('recordingActive').textContent=recording?t('Active policy: ','현재 정책: ')+recording.mode:t('Active policy unavailable','현재 정책 확인 불가');
+ button.disabled=recordingBusy||!recording;
+ button.textContent=recording?t('Start new recording: ','새 기록 시작: ')+(recording.mode==='continuous'?'preserve':'continuous'):t('Start new recording','새 기록 시작');
+ $('recordingResult').textContent=recordingBusy?t('Restarting…','재시작 중…'):recordingError?t('New recording failed: ','새 기록 시작 실패: ')+recordingError:'';
+}
+async function readRecording(){
+ if(recordingBusy||recordingReading)return;
+ recordingReading=true;
+ try{const response=await fetch(recordingUrl,{cache:'no-store',signal:AbortSignal.timeout(5000)});const value=await response.json();
+ if(!response.ok||!['continuous','preserve'].includes(value.mode)||!value.run_id)throw Error();
+ if(!recordingBusy)recording=value;
+ }catch(e){if(!recordingBusy)recording=null;}finally{recordingReading=false;drawRecording();}
+}
+$('recordingNew').onclick=async()=>{
+ if(recordingBusy||!recording)return;
+ const mode=recording.mode==='continuous'?'preserve':'continuous',run_id=recording.run_id;
+ const impact=mode==='continuous'?storageText('Older raw observations in the new run can be deleted automatically.','새 실행에서 오래된 원시 관측은 자동 삭제될 수 있습니다.'):storageText('No automatic deletion; recording stops at its limit.','자동 삭제 없이 한도에 도달하면 기록을 멈춥니다.');
+ if(!confirm(storageText('End the current demo and restart in a new folder? The previous records stay in their folder.','현재 데모를 종료하고 새 폴더에서 재시작할까요? 기존 기록은 원래 폴더에 보존됩니다.')+'\n'+mode+': '+impact))return;
+ recordingBusy=true;recordingError='';drawRecording();
+ try{const response=await fetch(recordingUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode,run_id,confirmed:true})});const result=await response.json();
+ if(!response.ok||result.mode!==mode||!result.run_id||result.run_id===run_id)throw Error(result.error||'HTTP '+response.status);
+ location.reload();
+ }catch(e){recordingError=e.message;recording=null;recordingBusy=false;drawRecording();await readRecording();}
+};
+langListeners.push(drawRecording);
+drawRecording();readRecording();setInterval(()=>{if(!document.hidden)readRecording()},3000);
 </script>
 </body>
 </html>

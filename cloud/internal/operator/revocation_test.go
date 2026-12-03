@@ -61,16 +61,16 @@ func TestRevokedOperatorKeyIsItsOwnVerdict(t *testing.T) {
 	if revokedErr == unknownErr {
 		t.Fatalf("revoked and unknown must not be the same value: both %v", revokedErr)
 	}
-	if g.State() != StateSafeStop {
-		t.Fatalf("a revoked key must not clear SAFE_STOP: state=%v", g.State())
+	if robotState(g, "robot-1") != StateSafeStop {
+		t.Fatalf("a revoked key must not clear SAFE_STOP: state=%v", robotState(g, "robot-1"))
 	}
 
 	// 활성 키는 그대로 통과한다 — 항상 거부하는 게이트는 게이트가 아니라 벽이다.
 	if err := unlockWith(t, g, aPriv, "op-key-1", "active"); err != nil {
 		t.Fatalf("active operator key must still unlock: %v", err)
 	}
-	if g.State() != StateNormal {
-		t.Fatalf("active unlock must clear SAFE_STOP: state=%v", g.State())
+	if robotState(g, "robot-1") != StateNormal {
+		t.Fatalf("active unlock must clear SAFE_STOP: state=%v", robotState(g, "robot-1"))
 	}
 }
 
@@ -86,8 +86,8 @@ func TestRevokedVerdictRequiresAValidSignature(t *testing.T) {
 	if err := unlockWith(t, g, aPriv, "op-key-0", "impersonate"); err != ErrBadSignature {
 		t.Fatalf("impersonating a revoked key_id must read as a bad signature, got %v", err)
 	}
-	if g.State() != StateSafeStop {
-		t.Fatalf("state must stay SAFE_STOP: %v", g.State())
+	if robotState(g, "robot-1") != StateSafeStop {
+		t.Fatalf("state must stay SAFE_STOP: %v", robotState(g, "robot-1"))
 	}
 }
 
@@ -101,7 +101,7 @@ func TestRevokedKeyNeverClearsSafeStop(t *testing.T) {
 		if err := unlockWith(t, g, rPriv, "op-key-0", string(rune('a'+i))); err != ErrRevokedOperatorKey {
 			t.Fatalf("attempt %d: got %v", i, err)
 		}
-		if g.State() != StateSafeStop {
+		if robotState(g, "robot-1") != StateSafeStop {
 			t.Fatalf("attempt %d cleared SAFE_STOP", i)
 		}
 	}

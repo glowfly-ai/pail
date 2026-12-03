@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+#
+# Step 2 of the Isaac Sim derivation for ROS 2 Jazzy (Isaac Sim 6.2.0). Same purpose as Dockerfile.sdk-security:
+# the rmw_fastrtps bundled with Isaac Sim's internal ROS 2 was built without DDS security, so an SROS2 Enforce
+# participant cannot be created ("This Fast DDS version doesn't have the security libraries"). This recipe overlays
+# the security-capable Fast DDS, the two rmw_fastrtps libraries and libtracetools from the matching PAIL Jazzy gate
+# image of the same release, with their package notices.
+#
+# Different from Humble: the Jazzy rmw and tracetools libraries link LTTng-UST (liblttng-ust, its -common and
+# -tracepoint libraries, and libnuma) and Fast DDS links libtinyxml2.so.10. The Isaac Sim 6.2.0 image carries none of
+# them, and without them the SDK's ROS 2 extension does not load ("failed to load shared library
+# 'librmw_fastrtps_cpp.so' ... liblttng-ust.so.1"). They are copied from the same gate image, with their notices.
+# Nothing falls back to a non-secure RMW: a missing library or a failed authentication still ends the endpoint.
+#
+# Measured on Isaac Sim 6.2.0 amd64 (Fast DDS 2.14.6, Fast-CDR 2.2.7 in the SDK) with a Jazzy gate image carrying
+# Fast DDS 2.14.7 and Fast-CDR 2.2.8: every overlaid library resolves and the Enforce participant starts. The same
+# SONAME series is not an ABI guarantee; rerun the normal case after any change of either image.
+#
+#   docker build --build-arg PAIL_GATE_IMAGE=pail/core-tb3-gate:<release>-jazzy-amd64 \
+#                --build-arg ISAAC_READABLE=pail/isaac-sim:6.2.0-readable \
+#                -t pail/isaac-sim:6.2.0-security-candidate -f Dockerfile.sdk-security-jazzy .
+ARG PAIL_GATE_IMAGE
+ARG ISAAC_READABLE
+FROM ${PAIL_GATE_IMAGE} AS secure_ros
+FROM ${ISAAC_READABLE}
+ARG PAIL_GATE_IMAGE
+ARG ISAAC_READABLE
+USER root
+COPY --from=secure_ros /opt/ros/jazzy/lib/libfastrtps.so.2.14.7 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /opt/ros/jazzy/lib/librmw_fastrtps_cpp.so /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /opt/ros/jazzy/lib/librmw_fastrtps_shared_cpp.so /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /opt/ros/jazzy/lib/libtracetools.so /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /usr/lib/x86_64-linux-gnu/liblttng-ust.so.1 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /usr/lib/x86_64-linux-gnu/liblttng-ust-common.so.1 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /usr/lib/x86_64-linux-gnu/liblttng-ust-tracepoint.so.1 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /usr/lib/x86_64-linux-gnu/libnuma.so.1 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /usr/lib/x86_64-linux-gnu/libtinyxml2.so.10 /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib/
+COPY --from=secure_ros /opt/ros/jazzy/share/fastrtps /opt/pail-ros-security-notices/fastrtps
+COPY --from=secure_ros /opt/ros/jazzy/share/rmw_fastrtps_cpp /opt/pail-ros-security-notices/rmw_fastrtps_cpp
+COPY --from=secure_ros /opt/ros/jazzy/share/rmw_fastrtps_shared_cpp /opt/pail-ros-security-notices/rmw_fastrtps_shared_cpp
+COPY --from=secure_ros /opt/ros/jazzy/share/tracetools /opt/pail-ros-security-notices/tracetools
+COPY --from=secure_ros /usr/share/doc/liblttng-ust1t64/copyright /opt/pail-ros-security-notices/liblttng-ust1t64/copyright
+COPY --from=secure_ros /usr/share/doc/liblttng-ust-common1t64/copyright /opt/pail-ros-security-notices/liblttng-ust-common1t64/copyright
+COPY --from=secure_ros /usr/share/doc/libnuma1/copyright /opt/pail-ros-security-notices/libnuma1/copyright
+COPY --from=secure_ros /usr/share/doc/libtinyxml2-10/copyright /opt/pail-ros-security-notices/libtinyxml2-10/copyright
+RUN cd /isaac-sim/exts/isaacsim.ros2.core/jazzy/lib && ln -sf libfastrtps.so.2.14.7 libfastrtps.so && ln -sf libfastrtps.so.2.14.7 libfastrtps.so.2.14
+LABEL org.pail.isaac.readable="${ISAAC_READABLE}" org.pail.isaac.security-overlay-from="${PAIL_GATE_IMAGE}" org.pail.isaac.step="security-candidate"
+USER isaac-sim

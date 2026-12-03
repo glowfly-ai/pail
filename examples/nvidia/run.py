@@ -20,6 +20,9 @@ sys.dont_write_bytecode = True
 import hashlib
 from nvidia_profile import load, digest, read_json, ProfileError
 from doctor import diagnose
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'common'))
+import ros_distro
+import target_platform
 from verify import verify_reference
 
 class MissingEvidence(ValueError):
@@ -35,8 +38,10 @@ def source_hashes(core):
     return {str(p.relative_to(core)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(core.rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
 
-def validate_core(core):
+def validate_core(core, profile=None):
     # This is explicitly user-selected local code, not code from a remote manifest.
+    # 0.2.6: the profile chooses the gate image (ros_distro.select_gate). The rig reads images['tb3_gate'], so the
+    # chosen gate is returned under that name; without a profile the choice is the Humble gate, as before 0.2.6.
     for name in ('release.json', 'VERSION', 'examples/tb3/run.py', 'examples/common/evaluation_runtime.py'):
         if not (core / name).is_file():
             raise MissingEvidence('Extract a matching evaluation bundle; missing ' + name)
@@ -47,8 +52,17 @@ def validate_core(core):
     spec = importlib.util.spec_from_file_location('nv_evaluation_runtime', core / 'examples/common/evaluation_runtime.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     images = module.runtime_images(core)  # existing protocol/release/platform/immutable image checks
-    return {'release': (core / 'VERSION').read_text().strip(), 'images': images,
-            'architecture': lock['architecture'], 'lock_sha256': hashlib.sha256(lock_path.read_bytes()).hexdigest()}
+    release = (core / 'VERSION').read_text().strip()
+    role = ros_distro.select_gate(profile or {'platform': {'ros': ros_distro.DEFAULT}}, images,
+                                  target_platform.image_archives(release, lock['architecture']))
+    default = ros_distro.gate_role(ros_distro.DEFAULT)
+    chosen = {r: images[r] for r in ros_distro.BASE_ROLES if r != default}
+    chosen[default] = images[role]
+    binding = {'release': release, 'images': chosen,
+               'architecture': lock['architecture'], 'lock_sha256': hashlib.sha256(lock_path.read_bytes()).hexdigest()}
+    if role != default:
+        binding['gate_role'] = role   # a Humble binding keeps the keys it had
+    return binding
 
 def result_base(profile, run_id):
     return {'schema_version': 1, 'run_id': run_id, 'profile_id': profile['profile_id'],
@@ -64,7 +78,10 @@ def prepare(profile, state, core):
     pre = diagnose(profile)
     if pre['overall'] != 'PASS':
         raise ProfileError('Host preflight failed: ' + json.dumps(pre['checks']))
-    binding = validate_core(core)
+    try:  # 0.2.6: one distribution per run, refused here and not after a 600 s readiness wait
+        binding = validate_core(core, profile)
+    except ValueError as exc:
+        raise ProfileError(str(exc))
     if profile['target'] == 'jetson' and binding['architecture'] != 'arm64':
         raise ProfileError('Jetson requires arm64 evaluation images')
     # Do not create state until all prerequisites have been checked.
@@ -101,7 +118,7 @@ def start(profile, state):
     data = prepared(state, profile); core = Path(data['core'])
     if diagnose(profile)['overall'] != 'PASS':
         raise ProfileError('Host preflight no longer passes')
-    if source_hashes(core) != data['source_hashes'] or validate_core(core) != data['runtime']:
+    if source_hashes(core) != data['source_hashes'] or validate_core(core, profile) != data['runtime']:
         raise ProfileError('Prepared source/image lock changed')
     # Exclusive once-only marker: never reuse private state or erase failed evidence.
     fd = os.open(state / 'started', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.close(fd)

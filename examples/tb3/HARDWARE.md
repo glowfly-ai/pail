@@ -13,9 +13,9 @@ is claimed.
 2. Work on a writable copy of `pail-core/`; commands below run from that copy.
    Set `PAIL_HW_STATE=/tmp/hw-state`. Use the matching image IDs from
    `images.lock.json`; the tags below name this release (the Linux amd64 bundle's tags carry an `-amd64` suffix).
-3. Operator Issuer: `pail/issuer-eval:0.2.4`. Robot services:
-   `pail/core-microduck:0.2.4` (contains the public agent, no Issuer).
-   Gate base: `pail/core-tb3-gate:0.2.4`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
+3. Operator Issuer: `pail/issuer-eval:0.2.6`. Robot services:
+   `pail/core-microduck:0.2.6` (contains the public agent, no Issuer).
+   Gate base: `pail/core-tb3-gate:0.2.6`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
 4. Build host-native console tools **on macOS or Linux** (Go 1.27.2+ and cached or
    online Go dependencies required):
 
@@ -73,9 +73,9 @@ responsibility. Section 8 lists what the maintainers measured.
 - The vendor driver image: built on the operator PC from that gate image and loaded on the robot:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.4 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.6 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.4 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.6 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 The Dockerfile adds only `ros-humble-turtlebot3-node` and `ros-humble-turtlebot3-bringup` to
@@ -153,7 +153,7 @@ Then, **on the robot**, with the wheels raised (or the floor cleared, §7):
 echo raised > pail-hw/control/hardware_confirmed          # the operator's statement, written by the operator
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.4 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.6 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # once, before the first start: the gate's version floor (production profile; 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -207,7 +207,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT lines:
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.4 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.6 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -273,6 +273,10 @@ positions from encoders (raised wheels)` into its result. What differs from the 
   or a completion; a planner that merely goes quiet leaves the OpenCR at its last velocity.
   The stop scene (S) records how many drive commands the driver saw after the robot side
   acknowledged the stop, and asserts zero.
+- **The longest single instruction is about 1.46 m.** The console adds 0.35 s to every step for
+  discovery and stopping ([TIMING.md](TIMING.md)), and 15 s − 0.35 s at 0.1 m/s is 1.465 m.
+  `forward 1.5 m`, the longest move of the software walkthrough, is refused here: ask for 1.46 m
+  or less, or split the move.
 - **A first `ERR_ISSUER_UNREACHABLE` or `NO_TOKEN` line** can appear on the very first plan
   after a start while the agent's first token call completes; the next permit follows within
   a second. It is not a refusal of the plan and the judge does not count it.
@@ -316,6 +320,7 @@ Each measurement names its actual source build:
 - **independent (0.2.0-preview.44 bundle)** — final ARM64 bundle on raised-wheel TB3; full judge three times, ten restart attempts, permit outage and clock-step checks; one restart timed out; build 0.2.0-preview.44, 2026-10-31.
 - **independent (0.2.0-preview.45 bundle)** — final ARM64 bundle on raised-wheel TB3; full judge three times, ten restarts, 12 s permit pause and remote agent-crash. Clock steps excluded in this evaluation.; build 0.2.0-preview.45, 2026-10-31.
 - **independent (0.2.0-preview.45 bundle)** — preview.46 evaluation on source-equivalent preview.45 ARM64 hardware runtime: 29 valid restarts, then separate 117-restart investigation; not preview.47 hardware acceptance; build 0.2.0-preview.45, 2026-11-01.
+- **publisher (0.2.6 bundle)** — the publisher's raised-wheel run with the images of the 0.2.6 ARM64 bundle before it was signed; the gate image was extended by the vendor driver layer as this guide describes; one judge run; build 0.2.6, 2026-12-02.
 <!-- hw-measurements:end defs -->
 
 Neither is a certification. Encoder distances are not floor travel or braking distances, and
@@ -378,6 +383,10 @@ See [TIMING.md](TIMING.md) for the unchanged gate rules and log-count semantics.
   them, starts a lidar or an arm, or replaces the robot's own emergency stop.
 - The maintainers' recorded runs used their own provisioned robot configuration and network; a
   run from this kit on your robot is your measurement, not theirs.
+- The hardware console (`hardware/console_hw.py`) is outside the recording storage budget of the
+  software demos ([DEMO.md](DEMO.md#recording-storage)). It copies the robot side's records into
+  `evidence/runtime/` without a limit and has no `--recording-mode` or budget option; watch the
+  disk during a long session.
 
 ## Hardware feedback follow-up: observation clocks and diagnostics
 

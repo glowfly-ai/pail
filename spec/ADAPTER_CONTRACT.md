@@ -72,6 +72,27 @@ string is). Its forms today: an envelope refusal `sls.linear_mps=0.3 outside [-,
 an unmeasured name `unmeasured:<name>` (`ERR_BAD_TOKEN`); a step overrun
 `step.max_duration_s: clock=<elapsed|wall> now=<ms> deadline=<ms> overrun_ms=<ms>` (`ERR_CONSTRAINT`, on the
 step clock the deadline was stamped with); a slot or skill mismatch in words.
+When the reason is `ERR_CONSTRAINT`, the detail begins with the name of the bound that refused,
+followed by `=` or `:`. That name is a `GUARDRAILS.tsv` name and is stable; the rest of the text is
+diagnostic and can change. The gate state message of the ROS 2 gate (`/pail/gate_state`, field
+`detail`) carries the same text. A planner that has to tell a speed bound from a step duration
+reads the reason first and then this name; it parses nothing after it.
+
+**Tick before a command.** `pail_gate_command` judges the command on the state the gate is in; it does not end a
+step whose duration has elapsed. `pail_gate_tick` does: it services the step timer first and the recheck after it.
+A command that reaches the gate after a step's duration has elapsed and before the adapter's next tick
+is answered `BLOCK` / `ERR_CONSTRAINT` with a detail that begins with `step.max_duration_s`, and is marked for report,
+although the next tick completes that same step in the ordinary way (`complete:timeout`). The issuer then holds a
+refusal for a step that ended on time. An adapter avoids this when it
+calls `pail_gate_tick` right before `pail_gate_command` and handles what
+the tick says first; the command is then judged without the ended step, for example as `ERR_TOKEN_CONSUMED` while
+the issuer still serves that token.
+The Microduck adapter does this since 0.2.6; the ROS 2 gate node services the completion inside its command callback.
+The tick before a command belongs to an answered lookup only: `pail_gate_tick` also runs the recheck, and a recheck
+that finds the issuer unanswered counts once per call towards `permit_grace_n`. An adapter that ticks on every
+command while its lookup is unanswered ends the grace after `permit_grace_n` commands instead of `permit_grace_n`
+lookups. The Microduck adapter ticks before a command only while its last lookup was answered; while it was not,
+its tick loop alone ticks, and a command in that time can still meet the order described above.
 
 ## 3. Invariants
 
@@ -142,7 +163,7 @@ its transport reports **SKIP with a stable reason token** (`NEEDS_ROGUE_SEAM`,
 `NEEDS_FAULT_INJECTION`, `NEEDS_POLICY_VARIANT`, `NEEDS_EXPECT_AUDIT`,
 `NEEDS_SROS2_KEYSTORE`, `NO_SKILL_INGRESS`, `NEEDS_UPSTREAM_BUILTIN_LIST`,
 `NO_HOLD_INGRESS`, `NEEDS_TARGET_EVIDENCE`, `NEEDS_ROBOT_SIDE_PROBE`,
-`NEEDS_ISSUER_SEAM`); a SKIP is never a PASS, and a run in which nothing
+`NEEDS_ISSUER_SEAM`, `NOT_IN_THIS_EDITION`); a SKIP is never a PASS, and a run in which nothing
 executed is not a run. A case id means one thing across every adapter: a report that
 reuses an id for a different expectation does not describe a weaker adapter, it makes
 the reports incomparable — which is the one thing a conformance id is for. A backend may execute a transport-specific scenario file
@@ -155,8 +176,10 @@ token cases are served by a **token seam** between the adapter and its agent
 (`pvs-public/runner/adapters/token_seam_server.py`): the adapter keeps talking
 to "its issuer", and only what it is *told* changes — every report still
 reaches the real issuer. Two consequences the rig has to respect: a security
-refusal the adapter reports puts the issuer into SAFE_STOP until an **operator
-unlock** (the reset performs one, as an operator would), and "agent
+refusal the adapter reports puts that robot under SAFE_STOP at the issuer until
+an **operator unlock** naming it (the reset performs one, as an operator would;
+while it lasts, a step of that robot that ends is not accepted as done and its
+plan ends — `spec/COMPLETION_JOURNAL.md`), and "agent
 unreachable" (CA-09) kills the endpoint the adapter actually dials. The harness
 proves itself the other way round too: a non-enforcing adapter put in front of
 the same rig must turn CA-01 and CA-05 red (measured 2026-09-06).
@@ -403,8 +426,33 @@ shorten or extend this duration. Commands (including unreachable-issuer grace) a
 rechecks refuse at the elapsed deadline even if the completion timer is delayed. The timer
 consumes the step once; do not treat a clock fault as successful completion.
 
+A step with a positive duration whose token has expired is not completed: the tick's step
+outcome is empty and a robot report for that step is ignored. If the permit is still held,
+the same tick's recheck outcome carries `BLOCK ERR_EXPIRED` with `report=true` and detail
+`expiry:held_permit_recheck` for the permit that was held. Send that report like any other
+outcome with `report=true`; it is produced once. A step that ended this way is over for the
+session: if the same token verifies again (a wall-clock correction), it is refused with
+`ERR_TOKEN_CONSUMED`, so that refusal does not always mean a replay.
+
+Every decision that stops a held permit is reported the same way, whichever call makes it —
+the tick's recheck, or a command that arrives first (its lookup has no token to offer, or it
+meets a clock fault or a revoked held key). That outcome carries `report=true`, the chain and
+token of the permit that was held, and in `detail` the cause where the reason alone does not
+give it (`stop:issuer_answered_no_token`, `stop:issuer_answered_error`, `stop:token_replaced`,
+`stop:issuer_answered_revoked`, `stop:lookup_unanswered`). It is produced once: the call that
+decides second holds nothing. Send it like any other outcome with `report=true`. One stop carries
+`report=false`: `ERR_REVOKED` with detail `fatal_latched …` (the fatal report is its record). A held
+key the applied bundle no longer carries is reported as `ERR_UNKNOWN_KEY_ID`, which puts that robot
+under a safe stop at the issuer. A clock fault that stops a held permit is reported
+once, on the command outcome, the recheck outcome or the tick's step outcome, whichever finds it;
+an adapter therefore sends a step outcome that carries a state, not only one that fired. A command
+that arrives with the next plan's token is permitted under the new plan and is not a stop. The
+report of an unanswered lookup goes to the endpoint that did not answer and can fail; under I-5 a
+failed report closes forwarding until a later report succeeds.
+
 Token absolute validity, safety/evidence checks and the existing drift allowance remain
-independent requirements. Zero duration retains the absolute token-expiry fallback. The
+independent requirements. A token with zero duration gives its step no deadline: the timer
+never completes it, and it ends without a completion when the token expires. The
 C ABI `now_ms` remains a wall timestamp; it cannot set the gate's duration clock. Refusal
 detail identifies `clock=elapsed` or `clock=wall`; never compare those clock domains.
 Rebuild the shared gate and its consumers together; no issuer or token-wire change is required.

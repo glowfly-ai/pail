@@ -190,6 +190,7 @@ void GateSession::BeginStepIfNeeded(const std::string &chain_id, const std::stri
   step_chain_id_ = chain_id;
   step_token_id_ = token_id;
   step_consumption_key_ = key;
+  step_token_not_after_ms_ = info.not_after_unix_ms;
   step_uses_elapsed_ = info.max_duration_sec > 0.0;
   step_deadline_elapsed_ms_ = -1;
   if (step_uses_elapsed_) {
@@ -198,7 +199,10 @@ void GateSession::BeginStepIfNeeded(const std::string &chain_id, const std::stri
     step_deadline_ms_ = 0;  // diagnostic projection only; overflow means unavailable
     DurationDeadlineMs(now_ms, info.max_duration_sec, &step_deadline_ms_);
   } else {
-    step_deadline_ms_ = info.not_after_unix_ms;  // 0 = no deadline
+    // A step with no duration of its own has no deadline: the token's expiry ends it, and an
+    // expiry is not a completion (OnStepTimer). The issuer no longer mints such tokens; an older
+    // issuer or a static provider still can.
+    step_deadline_ms_ = 0;
   }
 }
 
@@ -336,8 +340,22 @@ SessionOutcome GateSession::Apply(const GateDecision &d, const GateInputs &in, c
   const auto &tv = in.token_view;
   const bool grpc_mode = (in.supplier.provider_mode == "grpc" || in.supplier.use_token_service);
   const bool verified = grpc_mode && in.verify_ok;
-  const std::string &id_chain = verified ? in.token_info.chain_id : tv.chain_id;
-  const std::string &id_token = verified ? in.token_info.token_id : tv.token_id;
+  const std::string &seen_chain = verified ? in.token_info.chain_id : tv.chain_id;
+  const std::string &seen_token = verified ? in.token_info.token_id : tv.token_id;
+  // The decision that ends the held permit speaks about that permit: its report — and a fatal
+  // latch — carries the ids of the permit that was held, never those of whatever the lookup
+  // answered with (nothing, for an unanswered or negative lookup; another plan's token, when the
+  // issuer has moved on). That is a recheck stop, or a command whose lookup gave no token: both
+  // read the same lookup at the same rate and whichever comes first ends the permit.
+  // Exactly one decision is that stop record. `in.hold` is the caller's snapshot; the session's own
+  // flag, read here before this decision changes it, says whether the permit is still held. A
+  // decision made on a snapshot another path has already acted on does not name the stop again.
+  const bool was_held = permit_active_;
+  const bool ends_hold = in.hold.active && !d.state.empty() && d.state != "PERMIT" &&
+      (d.ends_hold || in.path == GatePath::Recheck || !tv.ok);
+  const bool held_stop = ends_hold && was_held;
+  const std::string &id_chain = held_stop ? in.hold.chain_id : seen_chain;
+  const std::string &id_token = held_stop ? in.hold.token_id : seen_token;
   const std::string &id_key = verified ? in.token_info.consumption_key : tv.token_id;
 
   if (in.path == GatePath::Recheck && in.hold.active) {
@@ -357,6 +375,16 @@ SessionOutcome GateSession::Apply(const GateDecision &d, const GateInputs &in, c
 
   o.report_chain_id = id_chain;
   o.report_token_id = id_token;
+  if (ends_hold && !was_held) {
+    // The permit was ended by the other path first, and that path's report is the record. A recheck
+    // has nothing left to report; a command's refusal is reported as an ordinary one, unmarked.
+    if (in.path == GatePath::Recheck) {
+      o.decision.report = false;
+    } else if (o.decision.detail.rfind("stop:", 0) == 0) {
+      o.decision.detail.clear();
+    }
+  }
+  o.stop_record = held_stop && o.decision.report;
   // P15-H1: a fatal decision (ERR_WORLD_CHANGED and the like) kills the chain in this
   // session the moment it is decided, not when the issuer confirms the report.
   if (d.report && d.fatal) LatchFatal(id_chain, id_token);
@@ -425,6 +453,12 @@ SessionOutcome GateSession::CompleteStep(int64_t now_ms, const std::string &skil
     return o;
   };
   if (!step_active_) return ignore("no active step");
+  // The robot's "done" for a step whose token has expired is not a completion: the issuer
+  // must not be told to move on from a step the gate stopped permitting. The step itself is
+  // left to the step timer, which knows whether this expiry is the step's own deadline.
+  if (held_expired(now, step_token_not_after_ms_, cfg_.clock_skew_ms)) {
+    return ignore("the token of this step has expired");
+  }
   if (skills_.rows == 0) return ignore("no skill registry loaded — steps complete by deadline only");
   const auto sig = skills_.complete_by_skill.find(skill);
   if (sig == skills_.complete_by_skill.end()) return ignore("skill " + skill + " is not in the registry");
@@ -478,6 +512,14 @@ SessionOutcome GateSession::OnStepTimer(int64_t now_ms) {
   const int64_t drift = DriftMs(clock_baseline_);
   if (elapsed < 0 || cfg_.clock_skew_ms < 0 || drift > cfg_.clock_skew_ms ||
       drift < -cfg_.clock_skew_ms || (step_uses_elapsed_ && step_deadline_elapsed_ms_ < 0)) {
+    // Stop record: the call that stops a held permit reports it, with the held ids. While the
+    // fault lasts the same refusal comes back on every call; those are published, not reported.
+    if (permit_active_) {
+      o.decision.report = true;
+      o.stop_record = true;
+      o.report_chain_id = permit_chain_id_;
+      o.report_token_id = permit_token_id_;
+    }
     PermitStop();
     o.decision.state = "BLOCK"; o.decision.reason = "ERR_CLOCK_DRIFT";
     o.decision.stop_permit = true;
@@ -489,6 +531,21 @@ SessionOutcome GateSession::OnStepTimer(int64_t now_ms) {
     o.decision.detail = ClockRefusalDetail(clock) + " path=step_timer";
     Stamp(&o);
     return o;  // a clock fault is NOT successful step completion
+  }
+  // A step whose token has expired ends without a completion. For a step with a duration of its
+  // own, the window the token granted closed before the duration did, and an elapsed duration is
+  // not evidence that the step was carried out. A step with no duration has no deadline at all,
+  // so the expiry is the only way it ends here. The key is marked consumed in this session, as at
+  // a completion, so a step that ended is never permitted again — also not when the wall clock
+  // steps back inside the allowance and the same token verifies once more.
+  // Nothing is reported from here and the permit is NOT stopped here: the gate node and the ABI
+  // tick run this timer before the recheck, and the expiry of the held permit is the recheck's
+  // to publish and report (decide_recheck step 2). Stopping the permit here would silence it.
+  if (held_expired(now, step_token_not_after_ms_, cfg_.clock_skew_ms)) {
+    step_active_ = false;
+    MarkConsumed(step_consumption_key_);
+    Stamp(&o);
+    return o;
   }
   const bool due = step_uses_elapsed_ ? elapsed >= step_deadline_elapsed_ms_ :
                    (step_deadline_ms_ > 0 && now >= step_deadline_ms_);

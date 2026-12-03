@@ -16,8 +16,9 @@ import shutil
 import subprocess
 import time
 from isolation_runtime import IsolatedRig
+from ros_distro import isaac_binding
 from state_store import atomic,read,source_hashes
-from runtime import HERE
+from runtime import HERE,compose_literal
 
 
 def assets_digest(root):
@@ -120,7 +121,7 @@ def observed_zero(row):
 
 class IsaacRig(IsolatedRig):
     def __init__(self,state):
-        super().__init__(state);self.sim=self.data['profile']['sim'];self.grant=None
+        super().__init__(state);self.sim=self.data['profile']['sim'];self.ros=self.data['profile']['platform']['ros'];self.grant=None
         self.used=False;self._assembling=False
 
     def extra_mounts(self):
@@ -142,13 +143,17 @@ class IsaacRig(IsolatedRig):
         endpoint.update(image=self.sim['image'],cpus=8,mem_limit='24g',memswap_limit='24g',pids_limit=512,shm_size='1g',deploy={'resources':{'reservations':{'devices':[{'driver':'nvidia','count':1,'capabilities':['gpu']}]}}})
         endpoint['volumes']+=self.extra_mounts()
         if self.sim.get('eula_accepted') is not True:raise ValueError('SDK EULA acknowledgement required')
-        endpoint['environment'].update(HOME='/cache',XDG_CACHE_HOME='/cache/cache',CUDA_CACHE_PATH='/cache/ComputeCache',ROS_LOG_DIR='/cache/roslogs',ROS_DISTRO='humble',RMW_IMPLEMENTATION='rmw_fastrtps_cpp',PAIL_BACKEND='ISAAC_SDK',ACCEPT_EULA='Y')
+        endpoint['environment'].update(HOME='/cache',XDG_CACHE_HOME='/cache/cache',CUDA_CACHE_PATH='/cache/ComputeCache',ROS_LOG_DIR='/cache/roslogs',PAIL_BACKEND='ISAAC_SDK',ACCEPT_EULA='Y',**self.binding()['env'])
         endpoint['entrypoint']=['bash','-c']
-        endpoint['command']=['export LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}; exec /isaac-sim/python.sh /reference/isaac_endpoint.py --config /reference/isaac-meta.json']
+        endpoint['command']=[compose_literal('export LD_LIBRARY_PATH='+self.binding()['lib']+'${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}; exec /isaac-sim/python.sh /reference/isaac_endpoint.py --config /reference/isaac-meta.json')]
         atomic(self.state/'compose.json',doc);self.validate_layout(doc)
         seal=read(self.state/'runtime-seal.json');seal.update(compose=hashlib.sha256((self.state/'compose.json').read_bytes()).hexdigest(),reference=source_hashes(self.ref),isaac_assets=self.sim['assets_sha256'])
         atomic(self.state/'runtime-seal.json',seal)
         self.control(False,0,0)
+
+    def binding(self):
+        # Isaac Sim's internal ROS 2 for the distribution the profile names (examples/common/ros_distro.py)
+        return isaac_binding(self.ros)
 
     def validate_layout(self,doc):
         if self._assembling:return super().validate_layout(doc)
@@ -157,7 +162,7 @@ class IsaacRig(IsolatedRig):
         expected_gpu={'resources':{'reservations':{'devices':[{'driver':'nvidia','count':1,'capabilities':['gpu']}]}}}
         if endpoint.get('deploy')!=expected_gpu:raise ValueError('explicit single GPU required')
         if env.get('ROS_SECURITY_ENABLE')!='true' or env.get('ROS_SECURITY_STRATEGY')!='Enforce' or env.get('ROS_SECURITY_ENCLAVE_OVERRIDE')!='/nv_endpoint':raise ValueError('SDK security weakened')
-        if env.get('RMW_IMPLEMENTATION')!='rmw_fastrtps_cpp' or env.get('ROS_DISTRO')!='humble':raise ValueError('SDK ROS binding changed')
+        if any(env.get(k)!=v for k,v in self.binding()['env'].items()):raise ValueError('SDK ROS binding changed')
         cleaned=copy.deepcopy(doc)
         for mount in self.extra_mounts():
             if cleaned['services']['endpoint']['volumes'].count(mount)!=1:raise ValueError('SDK mount mismatch')

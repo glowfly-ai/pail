@@ -10,6 +10,7 @@ inputs with your own Isaac Sim derivative image (`../sdk/`):
 | Importer | `standalone_examples/api/isaacsim.asset.importer.urdf/urdf_import.py` of Isaac Sim 6.0.1, headless, options as in `import_waffle_pi.sh` (force drives, velocity targets, stiffness 0, no fixed base, no mesh merging, PhysX + multi-physics conversion) |
 | Overlay | `pail_tb3_waffle_pi.usda` (this directory): references the converted `turtlebot3_waffle_pi/turtlebot3_waffle_pi.usda`, selects the PhysX variant and sets **test-only** wheel drives: stiffness 0, damping 1 N·m·s/rad (`0.01745329252` in USD degree units), max force 1 N·m, targets 0 |
 | Expected result (6.0.1, measured twice 2026-10-17 on one L40S host from the expanded URDF above) | 10 files; `assets_sha256_normalized = 3d46465df837ab948e67d5cb123fb68f003d08785d3a13e5d07269e24baed799`; `semantics_sha256 = 87249d4e3d050c7d7e39d226d6923446eebdae39ed9621c4d21481f1ad5bf754`; entry file `pail_tb3_waffle_pi.usda`; composed stage 49 prims; joints `camera_joint`, `caster_back_left_joint`, `caster_back_right_joint`, `scan_joint`, `wheel_left_joint`, `wheel_right_joint` (the converted tree, overlay excluded, defines the two wheel joints under their plain names); 4 meshes (`waffle_pi_base` 76,915 points / 157,576 faces, `lds` 7,231 / 14,566, `left_tire` and `right_tire` 10,812 / 21,672 each); link masses `base_link` 1.372909546 kg, `base_scan` 0.114, `wheel_*_link` 0.02849894, `caster_back_*_link` 0.005; radius 0.033 m, separation 0.288 m (profile: 33000 µm / 288000 µm). The same values came out of two independent imports made from the same inputs on 2026-10-17 (their trees differed under the preview.16 normalization) |
+| Expected result (6.2.0, measured twice 2026-12-01 on one L40S host from the same expanded URDF) | 10 files; `assets_sha256_normalized = eeb29b8db7ec521bc0967bddea4c3c26566d798809765a4d238ac5ebbf000dda`; `semantics_sha256 = 87249d4e3d050c7d7e39d226d6923446eebdae39ed9621c4d21481f1ad5bf754` (the same `semantics_sha256` as the 6.0.1 tree: joints, prim count, mesh counts and masses are equal; the normalized bytes are not the 6.0.1 ones) |
 
 Run (absolute or relative paths; the output directory must not exist):
 
@@ -26,12 +27,14 @@ hashes and a semantic summary:
   its two scratch directories (`/tmp/tmpXXXXXXXX/` and
   `/tmp/urdf_import_<robot>_<random>/`) into the USD `doc` string of nine files,
   and the same strings sit inside the binary crate `payloads/geometries.usd`.
+  The importer of Isaac Sim 6.2.0 also writes a third one,
+  `<output>/<robot>/.asset-transformer-<random>/`, into `payloads/base.usda`.
   This is the value `make_isaac_profile.py` pins for the tree you actually use,
   and the endpoint verifies before every run.
-- `assets_sha256_normalized` — text layers with both scratch paths replaced by
+- `assets_sha256_normalized` — text layers with the scratch paths replaced by
   constants; binary crate layers (`*.usd`, `*.usdc`) exported to USDA text with
   pxr (`Sdf.Layer.ExportToString`) and normalized the same way; every other
-  file by raw bytes. This is the value to compare with the expected result
+  file by its bytes after the same replacements. This is the value to compare with the expected result
   above and across your own runs; it was measured twice here and agreed. A
   different importer version may still produce different content; record your
   values with your evidence instead of editing the expected ones. (An

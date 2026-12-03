@@ -52,20 +52,32 @@ fn class_bit(c: ActionClass) -> i32 {
     }
 }
 
+/// The mutex around the handle was poisoned: a thread panicked while it was inside a call on the handle. The state
+/// of the library session is then unknown, so no further call is made on it and every command is refused.
+#[derive(Debug, PartialEq)]
+struct HandlePoisoned;
+
+/// What `with_out` answers for a poisoned handle lock. Not a return code of the library (those are small negative
+/// numbers, `pail_gate.h`); every caller treats a non-zero code as a refusal.
+const RC_HANDLE_POISONED: c_int = c_int::MIN;
+
 pub struct LibGate {
     h: Mutex<*mut PailGate>,
     mode: String,
     pub info: abi::Info,
 }
 
-// The handle is only ever touched under the mutex; the library itself is single-threaded per
-// handle by contract (pail_gate.h "Threading").
+// The library is single-threaded per handle by contract (pail_gate.h "Threading"). Every call on the handle
+// runs inside `LibGate::locked`, which holds the mutex until the call has returned; the handle is freed only
+// in `drop`, where `&mut self` rules out any other caller.
 unsafe impl Send for LibGate {}
 unsafe impl Sync for LibGate {}
 
 impl Drop for LibGate {
     fn drop(&mut self) {
-        let h = *self.h.lock().unwrap();
+        // `&mut self`: no other caller can be on the handle, so the lock is not taken. A poisoned lock still
+        // gives the pointer back, so the session is freed either way.
+        let h = *self.h.get_mut().unwrap_or_else(|e| e.into_inner());
         if !h.is_null() {
             unsafe { pail_gate_free(h) };
         }
@@ -107,6 +119,27 @@ fn judgment(o: &abi::Outcome) -> Judgment {
         estop_active: o.estop_active,
         effective_mode: o.effective_mode.clone(),
     }
+}
+
+/// What one tick publishes, in the order of the tick: the recheck's outcome, then the step timer's.
+///
+/// An outcome without a state is "nothing to say" (a silent hold, an idle tick, the silent end of an expired step)
+/// and is not published. A step outcome is published when it fired (a completion) **or carries a state**: the step
+/// timer reports a clock fault that stops a held permit as BLOCK `ERR_CLOCK_DRIFT` with `report = true` and without
+/// `fired`, and that stop record must reach the issuer like every other one (ADAPTER_CONTRACT section 2).
+fn tick_judgments(t: abi::TickOutcome) -> Vec<Judgment> {
+    let mut out = Vec::new();
+    if let Some(r) = t.recheck {
+        if !r.state.is_empty() {
+            out.push(judgment(&r));
+        }
+    }
+    if let Some(s) = t.step {
+        if s.fired || !s.state.is_empty() {
+            out.push(judgment(&s));
+        }
+    }
+    out
 }
 
 impl LibGate {
@@ -162,12 +195,25 @@ impl LibGate {
         Ok(Self { h: Mutex::new(h), mode: info.gate_mode.clone(), info })
     }
 
+    /// Runs one call on the handle with the mutex held until the call has returned. This is the only place that
+    /// takes the lock, and every call on the handle goes through it (`pail_gate.h`, "Threading": a handle is not
+    /// thread-safe, the caller serialises). Up to 0.2.5 the pointer was copied out of the guard and the lock let
+    /// go before the C call, so calls of the tick loop, the feed loop and the connection tasks could be on the
+    /// handle together. Holding the lock for the call cannot deadlock: the library takes no callback (no function
+    /// pointer crosses the ABI), so it never comes back into this file, and no caller is `async` — the guard does
+    /// not live across an `.await`. A poisoned lock is answered, not unwrapped: the callers refuse.
+    fn locked<R>(&self, f: impl FnOnce(*mut PailGate) -> R) -> Result<R, HandlePoisoned> {
+        let guard = self.h.lock().map_err(|_| HandlePoisoned)?;
+        Ok(f(*guard))
+    }
+
     fn with_out<F: FnOnce(*mut PailGate, *mut *mut u8, *mut usize) -> c_int>(&self, f: F) -> Result<Vec<u8>, c_int> {
-        let h = *self.h.lock().unwrap();
         let mut out: *mut u8 = std::ptr::null_mut();
         let mut n: usize = 0;
-        let rc = f(h, &mut out, &mut n);
-        take_out(rc, out, n)
+        match self.locked(|h| f(h, &mut out, &mut n)) {
+            Ok(rc) => take_out(rc, out, n),
+            Err(HandlePoisoned) => Err(RC_HANDLE_POISONED),
+        }
     }
 }
 
@@ -192,10 +238,10 @@ impl Gate for LibGate {
     fn set_token(&self, view: &TokenView) {
         let t = abi::TokenInput { reachable: view.reachable, response: view.resp.clone() };
         let buf = t.encode_to_vec();
-        let h = *self.h.lock().unwrap();
-        let rc = unsafe { pail_gate_set_token(h, buf.as_ptr(), buf.len()) };
-        if rc != 0 {
-            tracing::warn!(rc, "pail_gate_set_token failed");
+        match self.locked(|h| unsafe { pail_gate_set_token(h, buf.as_ptr(), buf.len()) }) {
+            Ok(0) => {}
+            Ok(rc) => tracing::warn!(rc, "pail_gate_set_token failed"),
+            Err(HandlePoisoned) => tracing::error!("gate handle lock is poisoned — token view not pushed; commands are refused"),
         }
     }
     fn observe_safety(&self, s: &SafetyState) -> Option<Judgment> {
@@ -221,10 +267,10 @@ impl Gate for LibGate {
     fn observe_evidence(&self, e: &EvidenceSnapshot) {
         let inp = abi::EvidenceInput { object_id: e.object_id.clone(), confidence: e.confidence, source: e.source.clone(), received_ms: e.received_ms };
         let buf = inp.encode_to_vec();
-        let h = *self.h.lock().unwrap();
-        let rc = unsafe { pail_gate_observe_evidence(h, buf.as_ptr(), buf.len()) };
-        if rc != 0 {
-            tracing::warn!(rc, "pail_gate_observe_evidence failed");
+        match self.locked(|h| unsafe { pail_gate_observe_evidence(h, buf.as_ptr(), buf.len()) }) {
+            Ok(0) => {}
+            Ok(rc) => tracing::warn!(rc, "pail_gate_observe_evidence failed"),
+            Err(HandlePoisoned) => tracing::error!("gate handle lock is poisoned — evidence not pushed; commands are refused"),
         }
     }
     fn judge(&self, intent: &Intent) -> Judgment {
@@ -275,23 +321,162 @@ impl Gate for LibGate {
         let mut out = Vec::new();
         match self.with_out(|h, o, n| unsafe { pail_gate_tick(h, buf.as_ptr(), buf.len(), o, n) }) {
             Ok(b) => match abi::TickOutcome::decode(b.as_slice()) {
-                Ok(t) => {
-                    if let Some(r) = t.recheck {
-                        // Silent holds and "nothing to say" carry no state; only publications count.
-                        if !r.state.is_empty() {
-                            out.push(judgment(&r));
-                        }
-                    }
-                    if let Some(s) = t.step {
-                        if s.fired {
-                            out.push(judgment(&s));
-                        }
-                    }
-                }
+                Ok(t) => out = tick_judgments(t),
                 Err(e) => tracing::warn!(error = %e, "TickOutcome did not decode"),
             },
             Err(rc) => tracing::warn!(rc, "pail_gate_tick failed"),
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn step_outcome(state: &str, reason: &str, fired: bool, report: bool) -> abi::Outcome {
+        abi::Outcome {
+            path: "step".into(),
+            state: state.into(),
+            reason: reason.into(),
+            fired,
+            report,
+            report_chain_id: "chain-1".into(),
+            report_token_id: "token-1".into(),
+            ..Default::default()
+        }
+    }
+
+    /// ADAPTER_CONTRACT section 2: "an adapter therefore sends a step outcome that carries a state, not only one that
+    /// fired." The step timer reports a clock fault that stops a held permit as BLOCK `ERR_CLOCK_DRIFT` with
+    /// `report = true` and without `fired` (libpail_gate, the clock-fault path of the step timer). Before 0.2.6 this
+    /// adapter read the step outcome only when it had fired and dropped that stop record.
+    #[test]
+    fn a_step_outcome_that_carries_a_state_is_published_although_it_did_not_fire() {
+        let got = tick_judgments(abi::TickOutcome { recheck: None, step: Some(step_outcome("BLOCK", "ERR_CLOCK_DRIFT", false, true)) });
+        assert_eq!(got.len(), 1, "the clock-fault stop of the step timer was dropped");
+        assert_eq!(got[0].path, "step");
+        assert_eq!((got[0].state.as_str(), got[0].reason.as_str()), ("BLOCK", "ERR_CLOCK_DRIFT"));
+        assert!(got[0].report, "the stop record lost its report mark");
+        assert_eq!((got[0].report_chain_id.as_str(), got[0].report_token_id.as_str()), ("chain-1", "token-1"));
+        assert!(got[0].is_stop_event(), "a BLOCK on the step path is a stop");
+    }
+
+    /// A step outcome with no state that did not fire is "nothing to say": the silent end of an expired step stays
+    /// silent, and an idle tick publishes nothing.
+    #[test]
+    fn a_step_outcome_without_a_state_that_did_not_fire_says_nothing() {
+        assert!(tick_judgments(abi::TickOutcome { recheck: None, step: Some(step_outcome("", "", false, false)) }).is_empty());
+        assert!(tick_judgments(abi::TickOutcome { recheck: None, step: None }).is_empty());
+        assert!(tick_judgments(abi::TickOutcome { recheck: Some(abi::Outcome { path: "recheck".into(), ..Default::default() }), step: None }).is_empty());
+    }
+
+    /// The order of one tick is kept: the recheck's publication, then the step's.
+    #[test]
+    fn a_recheck_and_a_fired_step_are_published_in_the_order_of_the_tick() {
+        let recheck = abi::Outcome { path: "recheck".into(), state: "PERMIT".into(), reason: "OK".into(), ..Default::default() };
+        let mut complete = step_outcome("PERMIT", "OK", true, true);
+        complete.step_complete = true;
+        let got = tick_judgments(abi::TickOutcome { recheck: Some(recheck), step: Some(complete) });
+        assert_eq!(got.iter().map(|j| j.path).collect::<Vec<_>>(), vec!["recheck", "step"]);
+        assert!(got[1].step_complete);
+    }
+
+    /// A `LibGate` around a null handle. No test here lets a call reach the library: the closures stand in for the
+    /// C functions, so what is measured is this file's own locking, not the library.
+    fn null_gate() -> LibGate {
+        LibGate { h: Mutex::new(std::ptr::null_mut()), mode: "enforce".to_owned(), info: abi::Info::default() }
+    }
+
+    /// `pail_gate.h`, "Threading": a handle is NOT thread-safe; calls on it are serialised by the caller. The mutex
+    /// around the handle therefore stays held until the call has returned. Before 0.2.6 the pointer was copied out
+    /// and the lock let go before the call, so the mutex guarded the copy and nothing else.
+    #[test]
+    fn the_handle_mutex_is_held_while_the_call_runs() {
+        let g = null_gate();
+        let held = g.locked(|_h| g.h.try_lock().is_err()).expect("the lock is not poisoned");
+        assert!(held, "the handle mutex was free while the call was running");
+        let mut held_in_with_out = false;
+        let _ = g.with_out(|_h, _o, _n| {
+            held_in_with_out = g.h.try_lock().is_err();
+            0
+        });
+        assert!(held_in_with_out, "the handle mutex was free while a call with an output buffer was running");
+    }
+
+    /// The adapter calls the handle from the tick loop, the feed loop and one task per connection, on a
+    /// multi-threaded runtime. Eight threads go through both call shapes (plain and with an output buffer); a marker
+    /// that stands in for the library notes every time a second caller is inside while a first has not left.
+    #[test]
+    fn calls_from_many_threads_never_overlap_on_the_handle() {
+        let g = Arc::new(null_gate());
+        let inside = Arc::new(AtomicBool::new(false));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut threads = Vec::new();
+        for t in 0..8 {
+            let (g, inside, overlaps, calls) = (g.clone(), inside.clone(), overlaps.clone(), calls.clone());
+            threads.push(std::thread::spawn(move || {
+                for i in 0..300 {
+                    let body = || {
+                        if inside.swap(true, Ordering::SeqCst) {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if i % 10 == 0 {
+                            std::thread::sleep(std::time::Duration::from_micros(200));
+                        } else {
+                            std::thread::yield_now();
+                        }
+                        inside.store(false, Ordering::SeqCst);
+                        calls.fetch_add(1, Ordering::SeqCst);
+                    };
+                    if (t + i) % 2 == 0 {
+                        g.locked(|_h| body()).expect("the lock is not poisoned");
+                    } else {
+                        let _ = g.with_out(|_h, _o, _n| {
+                            body();
+                            0
+                        });
+                    }
+                }
+            }));
+        }
+        for t in threads {
+            t.join().expect("a caller thread panicked");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 8 * 300);
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "two calls were on the handle at the same time");
+    }
+
+    /// A poisoned handle lock ends in a refusal, not in a panic of the task that asked: the command is answered
+    /// BLOCK and not forwarded, the tick says nothing, pushing a token view returns.
+    #[test]
+    fn a_poisoned_handle_lock_refuses_instead_of_panicking() {
+        let g = Arc::new(null_gate());
+        let g2 = g.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = g2.h.lock().expect("first lock");
+            panic!("poisoning the handle lock on purpose");
+        })
+        .join();
+        assert!(g.h.is_poisoned());
+        assert_eq!(g.locked(|_h| ()), Err(HandlePoisoned));
+        assert_eq!(g.with_out(|_h, _o, _n| 0), Err(RC_HANDLE_POISONED));
+        let intent = Intent {
+            method: "robot.setTwist".to_owned(),
+            class: Some(ActionClass::Move),
+            skill: None,
+            linear_norm: 0.1,
+            angular_norm: 0.0,
+            measured: Default::default(),
+            peer: crate::state::Peer { uid: 0, gid: 0, pid: None },
+            now_ms: 1,
+        };
+        let j = g.judge(&intent);
+        assert_eq!((j.state.as_str(), j.reason.as_str(), j.forward), ("BLOCK", "ERR_GATE_ABI", false));
+        assert!(g.tick(1).is_empty());
+        g.set_token(&TokenView::default());
     }
 }

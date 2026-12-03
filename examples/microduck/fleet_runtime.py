@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 import demo
+from raw_retention import active_path, configure_recording
 from fleet import FleetError, IntentStore, atomic_json, load_config, render, validate_topology, capacity_check, notices
 from compose_failure import failed_step  # P24-L1: the first cause of a failed fleet start names the daemon's condition, not an exception class
 from lifecycle import Lifecycle, sha, canonical, fingerprint_files, validate_inventory
@@ -95,7 +96,7 @@ class RobotStack(demo.Stack):
         self.write_control(instruction=True, mode='idle', steps=[], raw={}, override_linear=None, safety='OK', tag=demo.TARGET)
         before = {}
         for role in ('planner', 'observer', 'evidence'):
-            p = self.logs / 'runtime' / ('demo-' + role + '.jsonl')
+            p = active_path(self.logs/'runtime',role)
             before[role] = p.stat().st_size if p.exists() else 0
         self.fleet.owned()
         self.fleet.run(['restart', *names], 'restart-' + self.row['key'], timeout=120)
@@ -110,7 +111,7 @@ class RobotStack(demo.Stack):
         self.wait_exec(self.row['services']['adapter'], "import os,sys; sys.exit(0 if os.path.exists('/run/duck/pail.sock') else 1)", 'adapter socket', timeout=30)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
-            fresh = {role: demo.read_rows(self.logs / 'runtime' / ('demo-' + role + '.jsonl'), before[role]) for role in before}
+            fresh = {role: demo.read_rows(active_path(self.logs/'runtime',role), before[role]) for role in before}
             if all(any(r.get('event') == event and r.get('robot_id') == self.robot_id and r.get('run_id') == self.fleet.run_id for r in fresh[role])
                    for role in fresh for event in ('ready', 'connected')):
                 return {'robot_id': self.robot_id, 'restarted': names}
@@ -338,6 +339,7 @@ class FleetRunner:
             for path in (demo.HERE / 'fixtures/demo').glob('*'):
                 shutil.copyfile(path, base / 'runtime/reference/fixtures' / path.name)
                 (base / 'runtime/reference/fixtures' / path.name).chmod(0o644)
+            if hasattr(self,'recording_args'):configure_recording(base,self.recording_args)
             stack = RobotStack(self, row)
             self.stacks[row['robot_id']] = stack
             stack.write_control()
@@ -472,7 +474,7 @@ class FleetRunner:
         ready_before={}
         for row in self.rows:
             for role in ('planner','observer','evidence'):
-                p=Path(row['state'])/'evidence/runtime'/('demo-'+role+'.jsonl')
+                p=active_path(Path(row['state'])/'evidence/runtime',role)
                 ready_before[(row['robot_id'],role)]=p.stat().st_size if p.exists() else 0
         bases = ['issuer'] + [r['services'][role] for r in self.rows for role in ('agent', 'fake', 'state-seam')]
         self.started = True  # Partial startup is owned and must also be stopped on failure.
@@ -501,7 +503,7 @@ class FleetRunner:
         for row in self.rows:
             stack = self.stacks[row['robot_id']]
             while time.monotonic() < deadline:
-                fresh={role:demo.read_rows(stack.logs/'runtime'/('demo-'+role+'.jsonl'),ready_before[(row['robot_id'],role)])
+                fresh={role:demo.read_rows(active_path(stack.logs/'runtime',role),ready_before[(row['robot_id'],role)])
                        for role in ('planner','observer','evidence')}
                 if all(any(r.get('event') == event and r.get('robot_id') == row['robot_id']
                            and r.get('run_id') == self.run_id for r in fresh[role])
@@ -511,7 +513,7 @@ class FleetRunner:
             else:
                 raise FleetError('ACTOR_READINESS_TIMEOUT')
             self.meta.setdefault('actor_generations',{})[row['robot_id']]={role:
-                [r['producer_instance_id'] for r in demo.read_rows(stack.logs/'runtime'/('demo-'+role+'.jsonl'),ready_before[(row['robot_id'],role)])
+                [r['producer_instance_id'] for r in demo.read_rows(active_path(stack.logs/'runtime',role),ready_before[(row['robot_id'],role)])
                  if r.get('event')=='ready' and r.get('producer_instance_id')][-1]
                 for role in ('planner','observer','evidence')}
             self.consoles[row['robot_id']] = RobotConsole(stack, self.feed)
@@ -942,7 +944,8 @@ def run_servers(fleet,args,start_new=False,resuming=False):
         if not args.no_dashboard:
             dashboard=demo.Server(('127.0.0.1',args.dashboard_port),dashboard_handler(fleet))
             fleet.dashboard_url='http://127.0.0.1:%d/dashboard/?tab=fleet'%dashboard.server_address[1]
-        if start_new:fleet.setup();fleet.start()
+        if start_new:
+            fleet.recording_args=args;fleet.setup();fleet.start()
         if resuming:fleet.resume(recover=args.action=='recover')
         control=serve_control(fleet,server.shutdown)
         if dashboard:

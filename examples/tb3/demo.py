@@ -21,10 +21,12 @@ import sqlite3
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent / 'common'))
+from raw_retention import active_path, add_recording_arguments, configure_recording, default_state
 from console_feed import ConsoleFeed, RuntimeTail, handle_observation, FutureObservations, current_observation, record_observed_move, derive_step_observation
 from eventlog import EventLogError
 from diagnostics import ClockWatch
 from build_runtime import BuildRequired, select_prepared
+from recording_runs import RecordingRuns, applied_mode, recording_post
 from resource_budget import BoundedServer
 from compose_failure import failed_step  # P24-L1: a failed compose step names the daemon's condition on the DEMO_REFUSED line
 from run_names import project_name, release_id  # preview.40 review item 01: pail-<kind>-<release>-<run>
@@ -174,6 +176,7 @@ class Stack:
         tool = HERE / 'permissions.py'
         subprocess.run([sys.executable, '-B', str(tool), 'init', '--state', str(self.state)], check=True)
         (e / 'runtime').mkdir(exist_ok=True)
+        if hasattr(self,'recording_args'):configure_recording(self.state,self.recording_args)
         if build:raise BuildRequired('BUILD_REQUIRED: use explicit demo.py build before creating runtime state')
         for f in ['policy.yaml', 'sros2_policy.xml', 'skills.diff_drive_amr.yaml']:
             shutil.copy2(ROOT / 'config' / f, cfg / f)
@@ -247,7 +250,7 @@ class Stack:
         since = time.time() - 1
         end = time.time() + 60
         while time.time() < end:
-            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(self.logs / 'runtime' / ('demo-%s.jsonl' % role))) for role, _ in ROLES):
+            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(active_path(self.logs/'runtime',role))) for role, _ in ROLES):
                 return
             time.sleep(.5)
         raise RuntimeError('demo actors did not report ready; see evidence/runtime/demo-*-process.log')
@@ -259,11 +262,11 @@ class Stack:
         self.run(self.compose + ['restart', 'robot'], 'restart-robot')
         self.start_actors()
 
-    def down(self):
+    def down(self, checked=False):
         """Stop, not down: the run's containers and network stay (stopped) so that `evaluation.py cleanup` removes
         exactly what this run recorded (README §4/§7, review 22-1). The automatic test tool (run.py) still removes
         its own stack when it ends."""
-        self.run(self.compose + ['stop'], 'down', check=False)
+        self.run(self.compose + ['stop'], 'down', check=checked)
 
 
 def read_rows(path, offset=0):
@@ -610,6 +613,11 @@ def handler_for(console):
             path = urllib.parse.urlsplit(self.path).path  # '/?lang=ko' is the page too
             if path in ('/', '/index.html'):
                 return self.send(200, page, 'text/html; charset=utf-8')
+            runs = getattr(self.server, 'recordings', None)
+            if path == '/api/recording' and runs:
+                return self.send(*runs.snapshot())
+            if runs and (not runs.current or self.__class__ is not self.server.RequestHandlerClass):
+                return self.send(503, {'error': 'Recorder restarting or unavailable'})
             if path == '/api/state':
                 return self.send(200, console.state())
             if handle_observation(self, console.events, console.runtime.history):
@@ -619,6 +627,21 @@ def handler_for(console):
         def do_POST(self):
             if self.headers.get('Origin') not in (None, 'http://127.0.0.1:%d' % self.server.server_address[1], 'http://localhost:%d' % self.server.server_address[1]):
                 return self.send(403, {'error': 'cross-origin request refused'})
+            runs = getattr(self.server, 'recordings', None)
+            if self.path == '/api/recording' and runs:
+                return recording_post(self, runs)
+            if not runs:
+                return self.control_post()
+            if not runs.enter_control():
+                return self.send(409, {'error': 'Recorder or control busy'})
+            try:
+                if not runs.current or self.__class__ is not self.server.RequestHandlerClass:
+                    return self.send(503, {'error': 'Recorder unavailable'})
+                return self.control_post()
+            finally:
+                runs.leave_control()
+
+        def control_post(self):
             n = int(self.headers.get('Content-Length') or 0)
             try:
                 req = json.loads(self.rfile.read(n) or b'{}')
@@ -730,6 +753,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=['up','start','build','parse','selftest'])
     ap.add_argument('--state', type=Path)
+    add_recording_arguments(ap)
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--skip-build', action='store_true', help='reuse --cloud-image/--gate-image instead of building')
     ap.add_argument('--cloud-image')
@@ -790,7 +814,7 @@ def main():
             return 2
     if port_check([('console', a.port)], 'python3 examples/tb3/demo.py up --port 8778') is None:
         return 2
-    state = (a.state or Path(tempfile.mkdtemp(prefix='pail-tb3-demo-'))).resolve()
+    state = (a.state or default_state('tb3')).resolve()
     if state == ROOT or ROOT in state.parents:
         raise SystemExit('state must be outside the source tree')
     if state.exists() and any(state.iterdir()):
@@ -803,19 +827,43 @@ def main():
         cloud, gate = a.cloud_image, a.gate_image
     else:
         cloud, gate = 'pail/tb3-cloud:' + project, 'pail/tb3-gate:' + project
-    stack = Stack(state, cloud, gate, project)
-    print('STATE=' + str(state), flush=True)
-
-    def stop_on_term(signum, frame):  # a backgrounded shell job ignores SIGINT; TERM must also clean up
+    def stop_on_term(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop_on_term)
-    trust_cache = None
-    started = False
-    try:
-        srv = Server(('127.0.0.1', a.port), None)  # bind first: a busy console port fails before any build or provisioning
+    stack = console = trust_cache = dashboard = None
+    attempted_up = False
+    srv = Server(('127.0.0.1', a.port), None)
+
+    def stop_run():
+        nonlocal stack, console, trust_cache, dashboard, attempted_up
+        if console is not None:
+            with console.events.lock:
+                for sub in tuple(console.events.subscribers):
+                    console.events.unsubscribe(sub)
+            console.close()
+            if console.worker.is_alive():
+                raise RuntimeError('Previous console did not stop')
+            console = None
+        if trust_cache is not None:
+            trust_cache.close()
+            trust_cache = None
+        if dashboard is not None:
+            dashboard.stop()
+            dashboard = None
+        if attempted_up:
+            stack.down(checked=True)
+            attempted_up = False
+
+    def start_run(state, mode):
+        nonlocal stack, console, trust_cache, dashboard, attempted_up
+        a.recording_mode = mode
+        project = project_name('tb3-demo', release)
+        stack = Stack(state, cloud, gate, project)
+        stack.recording_args=a
+        print('STATE=' + str(state), flush=True)
         stack.setup(build=False)
+        attempted_up = True
         stack.up()
-        started = True
         console = Console(stack)
         if a.trust_profile is not None:
             from trust_observation import TrustObservationCache
@@ -825,18 +873,36 @@ def main():
             from trust_observation import launcher_observation
             console.events.attach_trust(lambda: launcher_observation('bundle', state / 'runtime/config/keys/keyring_bundle.json', state / 'runtime/config/keys/root_pub.b64'))
 
-        srv.RequestHandlerClass = handler_for(console)
         (state / 'evidence' / 'console.json').write_text(json.dumps({'url': 'http://127.0.0.1:%d/' % a.port, 'project': project, 'release': release, 'cloud_image': cloud, 'gate_image': gate}))
         print('CONSOLE=http://127.0.0.1:%d/' % a.port, flush=True)
         console.emit('ready', limits=LIMITS)
+        actual = applied_mode(state)
+        if actual != mode:
+            raise RuntimeError('Recorder policy did not match requested mode')
+        srv.RequestHandlerClass = handler_for(console)
+        return actual
+
+    def restart(state, mode):
+        try:
+            return start_run(state, mode)
+        except Exception:
+            stop_run()
+            raise
+
+    try:
+        actual = start_run(state, a.recording_mode)
+        srv.recordings = RecordingRuns(state, actual, stop_run, restart)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if trust_cache is not None:trust_cache.close()
-        if started or (state / 'evidence' / 'up.log').exists():
-            print('Stopping the stack…', flush=True)
-            stack.down()
+        srv.server_close()
+        if hasattr(srv, 'recordings'):
+            with srv.recordings.lock:
+                srv.recordings.current = None
+                stop_run()
+        else:
+            stop_run()
     return 0
 
 

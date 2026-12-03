@@ -315,13 +315,32 @@ GateDecision decide_command(const GateInputs &in) {
   if (!in.token_view.ok) {
     if (in.token_view.status == "UNREACHABLE" && in.hold.active &&
         in.supplier.permit_grace_n > 0 && !held_expired(in)) {
-      return decide_grace(in);  // P-GRACE delegation
+      // P-GRACE delegation. A command that grace itself refuses ends the held permit, and that is
+      // reported (stop record) although the lookup went unanswered: whoever delivers the report
+      // queues it until the link is back.
+      GateDecision g = decide_grace(in);
+      if (!g.state.empty() && g.state != "PERMIT") g.report = true;
+      return g;
     }
+    // Stop record: a command and a recheck read the same lookup at the same rate, and whichever
+    // comes first ends the held permit. When it is the command, its refusal says what the recheck's
+    // would have said — the cause in detail (the session adds the held permit's ids). With no permit
+    // held both branches are as they were.
     if (in.token_view.status == "UNREACHABLE") {
-      return publish("BLOCK", "ERR_ISSUER_UNREACHABLE");  // no report (AV1)
+      GateDecision d = publish("BLOCK", "ERR_ISSUER_UNREACHABLE");  // no report (AV1) unless it ends a held permit
+      if (in.hold.active) {
+        d.report = true;
+        d.detail = kDetailStopUnanswered;
+      }
+      return d;
     }
     GateDecision d = publish("BLOCK", "ERR_NO_TOKEN");
     d.report = true;
+    if (in.hold.active) {
+      d.detail = in.token_view.status == "REVOKED" ? kDetailStopRevoked
+                 : in.token_view.status == "NO_TOKEN" ? kDetailStopNoToken
+                 : kDetailStopIssuerError;
+    }
     return d;
   }
 
@@ -507,7 +526,7 @@ GateDecision decide_command(const GateInputs &in) {
   }
 
   // GC-TIME-1: reject unusable budgets before any forwarding/state mutation.
-  // duration=0 retains the signed absolute-expiry fallback.
+  // duration=0 is not a budget: the step has no deadline and ends at the token's expiry.
   if (grpc_mode) {
     const double duration = in.token_info.max_duration_sec;
     int64_t deadline = 0;
@@ -558,12 +577,22 @@ GateDecision decide_recheck(const GateInputs &in) {
 
   // 2. expiry — grace never outlives not_after
   if (held_expired(in)) {
-    return publish("BLOCK", "ERR_EXPIRED");
+    // Reported: this stop happens with no command to refuse, so without a report the
+    // issuer's record would show the permit and never its end. Once per held permit —
+    // the session stops the permit on this decision and the next recheck holds nothing.
+    GateDecision d = publish("BLOCK", "ERR_EXPIRED");
+    d.report = true;
+    d.detail = kDetailHeldPermitExpired;
+    return d;
   }
 
   // GC-TIME-1: heartbeat/grace must not outlive the duration if the step
   // timer is late. Expiry retains its existing ERR_EXPIRED priority above.
-  if (step_overrun(in)) return block_step_overrun(in);
+  if (step_overrun(in)) {
+    GateDecision d = block_step_overrun(in);
+    d.report = true;  // stop record
+    return d;
+  }
 
   // 3. AV1 grace: only an unanswered issuer is graced
   if (in.supplier.permit_grace_n > 0 && !in.token_view.ok &&
@@ -573,7 +602,13 @@ GateDecision decide_recheck(const GateInputs &in) {
       d.hold_permit = true;  // keep the permit, publish nothing
       return d;
     }
-    return publish("BLOCK", "ERR_ISSUER_UNREACHABLE");
+    // Stop record: reported although the lookup went unanswered — the report is queued by whoever
+    // delivers it (the robot agent, or the gate node's stop-report queue) and arrives when the link
+    // is back. Without it the issuer's record never shows that this permit ended here.
+    GateDecision d = publish("BLOCK", "ERR_ISSUER_UNREACHABLE");
+    d.report = true;
+    d.detail = kDetailStopUnanswered;
+    return d;
   }
 
   // 4. negative answer or token changed
@@ -582,9 +617,17 @@ GateDecision decide_recheck(const GateInputs &in) {
   // Failing the comparison stops the permit, so an envelope that lies here
   // buys a denial, never a grant.
   if (!in.token_view.ok || in.token_view.token_id != in.hold.token_id) {
-    return publish("BLOCK", (!in.token_view.ok && in.token_view.status == "REVOKED")
-                                ? "ERR_REVOKED"
-                                : "ERR_NO_TOKEN");
+    const bool revoked = !in.token_view.ok && in.token_view.status == "REVOKED";
+    GateDecision d = publish("BLOCK", revoked ? "ERR_REVOKED" : "ERR_NO_TOKEN");
+    // Stop record: one report for the permit that ends here. ERR_NO_TOKEN covers three situations;
+    // the detail tells them apart.
+    d.report = true;
+    d.detail = revoked ? kDetailStopRevoked
+               : in.token_view.ok ? kDetailStopTokenReplaced
+               : in.token_view.status == "UNREACHABLE" ? kDetailStopUnanswered
+               : in.token_view.status == "NO_TOKEN" ? kDetailStopNoToken
+               : kDetailStopIssuerError;
+    return d;
   }
 
   // 5. AG-2: world moved while the issuer still serves the same token.
@@ -646,6 +689,11 @@ GateDecision decide(const GateInputs &in) {
     auto d = publish("BLOCK", "ERR_CLOCK_DRIFT");
     d.detail = ClockRefusalDetail(in) + " path=" +
         (in.path == GatePath::Command ? "command" : in.path == GatePath::Recheck ? "recheck" : "grace");
+    // Stop record: the decision that stops a held permit for this reason says so once — a recheck,
+    // or a command that sees the fault first. With no permit held the same refusal repeats on every
+    // call and is not reported.
+    d.report = in.hold.active;
+    d.ends_hold = in.hold.active;
     return d;
   }
 
@@ -676,6 +724,11 @@ GateDecision decide(const GateInputs &in) {
     d.detail = std::string(in.hold_key_state == 1 ? "held permit key revoked by the applied bundle"
                                                   : "held permit key absent from the applied bundle") +
                " path=" + path_name;
+    // Stop record: the decision that ends the hold for this reason is reported, for a revoked key and for
+    // a key the bundle no longer carries alike. The issuer reads ERR_UNKNOWN_KEY_ID as a forgery-class
+    // refusal and puts the reporting robot under its own safe stop; other robots are not affected.
+    d.report = true;
+    d.ends_hold = true;
     return d;
   }
 

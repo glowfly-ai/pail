@@ -16,6 +16,25 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent/'common'))
 from compose_failure import failed_step  # P24-L1: a failed compose/docker step names the daemon's condition
 
+def compose_literal(line):
+    """A shell line for a Compose `command`. Compose substitutes $NAME from the HOST environment before a container
+    starts and `$$` is its one literal dollar; an argument of `docker compose exec` is passed as written and needs none."""
+    return line.replace('$','$$')
+def host_substitutions(doc,path=''):
+    """Paths of the strings in a Compose document that Compose would rewrite from the host environment or refuse."""
+    if isinstance(doc,dict):return [f for k,v in doc.items() for f in host_substitutions(v,path+'/'+str(k))]
+    if isinstance(doc,list):return [f for i,v in enumerate(doc) for f in host_substitutions(v,path+'/'+str(i))]
+    return [path[1:]] if isinstance(doc,str) and '$' in doc.replace('$$','') else []
+def runtime_checks(result,ros):
+    # what the robot container reports against what the profile names; the distribution is the profile's, not a constant
+    return [{'id':key,'status':'PASS' if result.get(key)==expected else 'FAIL','expected':expected,'observed':result.get(key)}
+            for key,expected in [('ros',ros),('rmw','rmw_fastrtps_cpp'),('uid',10001),('security','Enforce')]]
+def refuse_host_substitution(doc):
+    # 0.2.6: `/opt/ros/$ROS_DISTRO` in a service command became `/opt/ros/` at `up`; the roles exited and the case waited 600 s
+    found=host_substitutions(doc)
+    if found:raise ValueError('Compose would substitute a host variable in: '+', '.join(found))
+    return doc
+
 class Rig:
     def __init__(self,state):
         self.state=Path(state);self.data=read(self.state/'prepared.json');self.core=Path(self.data['core'])
@@ -50,7 +69,7 @@ class Rig:
         tree.write(self.cfg/'sros2_policy.xml',encoding='unicode',xml_declaration=True)
         shutil.copyfile(self.core/'scripts/gen_dev_keys.py',self.rig/'runtime/scripts/gen_dev_keys.py')
         self.command([sys.executable,'-B',str(self.rig/'runtime/scripts/gen_dev_keys.py')],'dev-keys')
-        self.command(['docker','run','--rm','--network','none','-u',str(os.getuid())+':'+str(os.getgid()),'-e','HOME=/tmp','-v',str(self.core)+':/src:ro','-v',str(self.rig)+':/state','--entrypoint','bash',gi,'-c','source /opt/ros/humble/setup.bash && bash /src/scripts/sros2_provision.sh /state/runtime/config robot-01'],'provision',180)
+        self.command(['docker','run','--rm','--network','none','-u',str(os.getuid())+':'+str(os.getgid()),'-e','HOME=/tmp','-v',str(self.core)+':/src:ro','-v',str(self.rig)+':/state','--entrypoint','bash',gi,'-c','source /opt/ros/$ROS_DISTRO/setup.bash && bash /src/scripts/sros2_provision.sh /state/runtime/config robot-01'],'provision',180)
         der=subprocess.check_output(['openssl','x509','-in',str(self.cfg/'grpc_certs/robot-01/client.crt'),'-outform','DER'])
         fingerprint=hashlib.sha256(der).hexdigest()
         (self.cfg/'requesters.yaml').write_text('version: 1\nrequesters:\n  - match: {caller: mtls, cert_sha256: "'+fingerprint+'"}\n    kind: agentic_ai\n    id: reference-planner\n    skills: [twist]\n')
@@ -78,8 +97,8 @@ class Rig:
             return values
         services={'netspace':dict(common,image=ci,command=['/usr/local/bin/pail_split','hold'],ipc='shareable',cpus=.05,mem_limit='64m',memswap_limit='64m'),
                   'issuer':dict(common,image=ci,command=['/usr/local/bin/pail_split'],network_mode='service:netspace',cpus=.6,mem_limit='512m',memswap_limit='512m',volumes=mounts('issuer'),environment=dict(env,PAIL_ISSUER_KEY_ID='dev-key-1',PAIL_GRPC_CLIENT_CERT='/etc/pail/grpc_certs/robot-01/client.crt',PAIL_GRPC_CLIENT_KEY='/etc/pail/grpc_certs/robot-01/client.key',PAIL_KEYRING_POLL_SEC='0',PAIL_SITE_MODEL='/etc/pail/site_model.yaml',PAIL_REQUESTERS='/etc/pail/requesters.yaml',PAIL_CHECKPOINT_EVERY_RECORDS='10')),
-                  'robot':dict(common,image=gi,network_mode='service:netspace',ipc='service:netspace',cpus=1.35,mem_limit='2496m',memswap_limit='2496m',volumes=mounts('robot'),entrypoint=['/bin/bash','-c'],command=['source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && exec ros2 launch /reference/tb3_reference.launch.py'],environment=dict(env,PAIL_GRPC_CERT='/etc/pail/grpc_certs/robot-01/client.crt',PAIL_GRPC_KEY='/etc/pail/grpc_certs/robot-01/client.key',PAIL_TOKEN_PROVIDER_MODE='grpc',PAIL_TOKEN_SERVICE_ADDR='127.0.0.1:50051'))}
-        atomic(self.state/'compose.json',{'services':services,'networks':{'default':{'internal':True,'labels':labels}}})
+                  'robot':dict(common,image=gi,network_mode='service:netspace',ipc='service:netspace',cpus=1.35,mem_limit='2496m',memswap_limit='2496m',volumes=mounts('robot'),entrypoint=['/bin/bash','-c'],command=[compose_literal('source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && exec ros2 launch /reference/tb3_reference.launch.py')],environment=dict(env,PAIL_GRPC_CERT='/etc/pail/grpc_certs/robot-01/client.crt',PAIL_GRPC_KEY='/etc/pail/grpc_certs/robot-01/client.key',PAIL_TOKEN_PROVIDER_MODE='grpc',PAIL_TOKEN_SERVICE_ADDR='127.0.0.1:50051'))}
+        doc=refuse_host_substitution({'services':services,'networks':{'default':{'internal':True,'labels':labels}}});atomic(self.state/'compose.json',doc)
         seal={'compose':hashlib.sha256((self.state/'compose.json').read_bytes()).hexdigest(),'reference':source_hashes(self.ref),'policy':hashlib.sha256((self.ref/'sros2_policy.xml').read_bytes()).hexdigest()}
         atomic(self.state/'runtime-seal.json',seal)
         # Cross-UID hash witness before any command-producing node starts.
@@ -112,7 +131,7 @@ class Rig:
     def actor(self,role,enclave,original=False):
         if role not in ('endpoint','monitor','planner','safety','evidence','permit_fixture'):raise ValueError('unknown actor')
         script='mock_io.py' if original else 'ros_endpoint.py'
-        line='source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && exec python3 -u /reference/'+script+' --role '+role+' > /evidence/runtime/'+role+'-process.log 2>&1'
+        line='source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && exec python3 -u /reference/'+script+' --role '+role+' > /evidence/runtime/'+role+'-process.log 2>&1'
         self.command(self.c+['exec','-d','-e','ROS_SECURITY_ENCLAVE_OVERRIDE=/'+enclave,'robot','bash','-c',line],'actor-'+role)
     def probe(self,mode,plan=None):
         args=self.c+['exec','-T','issuer','tb3-probe','-mode',mode]
@@ -183,13 +202,11 @@ from rclpy.utilities import get_rmw_implementation_identifier
 read=lambda p:Path(p).read_text().strip() if Path(p).exists() else None
 print(json.dumps(dict(ros=os.getenv('ROS_DISTRO'),rmw=get_rmw_implementation_identifier(),uid=os.getuid(),security=os.getenv('ROS_SECURITY_STRATEGY'),memory_max=read('/sys/fs/cgroup/memory.max'),memory_current=read('/sys/fs/cgroup/memory.current'),runtime_root_disk_free=shutil.disk_usage('/').free,wall_ns=time.time_ns(),elapsed_ns=time.clock_gettime_ns(time.CLOCK_BOOTTIME))))
 """
-        args=self.c+['exec','-T','-e','PYTHONDONTWRITEBYTECODE=1','robot','bash','-c','source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && python3 -c "$1"','probe',code]
+        args=self.c+['exec','-T','-e','PYTHONDONTWRITEBYTECODE=1','robot','bash','-c','source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && python3 -c "$1"','probe',code]
         proc=subprocess.run(args,capture_output=True,text=True,timeout=10)
         if proc.returncode:raise RuntimeError('runtime probe unavailable')
         result=json.loads(proc.stdout)
-        checks=[]
-        for key,expected in [('ros','humble'),('rmw','rmw_fastrtps_cpp'),('uid',10001),('security','Enforce')]:
-            checks.append({'id':key,'status':'PASS' if result.get(key)==expected else 'FAIL','expected':expected,'observed':result.get(key)})
+        checks=runtime_checks(result,self.data['profile']['platform']['ros'])
         try:
             headroom=int(result['memory_max'])-int(result['memory_current'])
             minimum=self.data['profile']['resources']['min_host_available_memory_bytes']

@@ -201,7 +201,7 @@ Send `forward 1 m`, and while the base is moving press **8 · safety UNSAFE**.
 - Decisions: `ESTOP safety UNSAFE`. The base stops at once. The gate reports the fatal event and the issuer revokes the robot's current chain (`CHAIN_REVOKED` in the ledger).
 - Press **safety OK**: still `BLOCK`. Returning to OK does **not** resume the interrupted plan; that authority is gone for good.
 - Send a **new** command: it is issued on a new token and runs. A safety stop revokes the running plan's authority; it does not lock the issuer.
-- **operator unlock** answers `unlocked: issuer state NORMAL` here: nothing was locked. The operator lock (`SAFE_STOP`, which refuses every new plan until `Unlock`) is entered only when a gate reports a forged or tampered token, not on a safety event.
+- **operator unlock** answers `unlocked: issuer state NORMAL` here: nothing was locked. The operator lock (`SAFE_STOP`, which refuses every new plan of the reporting robot until `Unlock`) is entered only when a gate reports a forged or tampered token, not on a safety event.
 
 The synthetic safety feed is not a safety controller. What the scene shows is that a
 safety event ends the plan's authority immediately and that the plan can never resume on
@@ -352,3 +352,48 @@ Standalone software runtime containers and native console HTTP workers (at most
 32, accept backlog 8) are bounded. This does not put a native process in an OS cgroup.
 Measure actual process RSS/CPU and cgroup throttling separately; an unavailable
 measurement is not a successful resource check or evidence of a stopped robot.
+
+## Recording storage
+
+A new run records observations inside a fixed storage budget. The default is
+`--recording-mode continuous`: when the budget fills, the oldest observation
+records are removed automatically, so this mode is not complete evidence
+retention. Choose `--recording-mode preserve` to keep every observation of the
+run. In that mode nothing is deleted automatically, and recording of new
+observations stops when the budget is reached.
+
+The hardware console (`hardware/console_hw.py`) is outside this budget: its copy of the
+robot side's records grows without a limit ([HARDWARE.md](HARDWARE.md#10-boundaries)).
+
+```sh
+python3 examples/tb3/demo.py start --recording-mode preserve --raw-budget-mib 2048
+```
+
+- `--raw-budget-mib` (default 1024, range 512 to 4096) is the total size of the
+  raw observation files of one run. It is divided among the recording roles.
+- `--history-budget-mib` (default 512, range 16 to 512) is a separate budget for
+  the search index: the SQLite database and its write-ahead log.
+- `evaluation.py tb3` accepts the same three options and passes them to
+  this launcher.
+- Without `--state`, this launcher creates a new folder under `~/PAIL-runs/`.
+  The evaluation launcher still requires an explicit `--state`. Give it a new
+  empty directory outside the source tree.
+
+The **Recording storage** panel of the console shows the folder of the run, each
+raw file with its role and size, the used and remaining share of the budget, and
+observation loss per role. A measurement that could not be completed is shown as
+unknown, not as zero.
+
+To change the policy while the console is open, use **Start new recording** in
+that panel. After you confirm, the launcher stops the current demo and starts it
+again with the other policy in a new folder beside the current one. The records
+of the previous run stay in their folder; the policy of an existing run is never
+changed in place. If the new run does not start, the console reports the failure
+and does not return to the stopped run.
+
+The raw budget covers observation records only. The Issuer blackbox, keys, other
+logs and the search index are outside it, and the panel reports them separately.
+A running process does not prove that observations are fresh or that the robot
+moved: stale and lost observations stay marked as such. Trust expiry still
+blocks authorization, and storage maintenance does not extend it. See
+[shared retention details](../common/README.md#observation-history-and-raw-retention).

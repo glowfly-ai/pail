@@ -537,6 +537,16 @@ def main():
     suite = [s6, s1, s2, s3, s4, s4b, s4c, s4d, s5, s7, s8s, s8a, ss, sr, s9]
     RUN.data['expected_scene_ids'] = [s.sid for s in suite if not A.only or s.sid in A.only.split(',')]
     RUN.save(RESULTS)
+    # Readiness is a prerequisite, not a verdict: a judge started in the same second as the console's ready line
+    # can read "no pose" before the observer has produced its first one. Wait a bounded time; if no pose comes,
+    # end as NOT_READY (rc 3) without judging a scene.
+    try:
+        L.wait(0, 'a first pose from the observer before any scene', 45, event='pose')
+    except AssertionError as ex:
+        RUN.save(RESULTS, completed=True, error='NOT_READY: ' + str(ex))
+        print('RESULT=NOT_READY 0/%d OUT=%s' % (len(RUN.data['expected_scene_ids']), A.out))
+        print('NOT_READY: the observer produced no pose within 45 s — check that the console is up and run again; no scene was judged')
+        return 3
     for s in suite:
         s()
         if CLOCK_FAILED:

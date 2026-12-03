@@ -115,7 +115,7 @@ opaque cursor and frozen `upper_ingest_id`. Concurrent backfill/live inserts do
 not move an existing pagination window. `history_complete=false` distinguishes
 unfinished backfill. Actor history does not claim to include console-only
 commands that have no raw JSONL origin. DB errors are `INDEX_UNAVAILABLE` (503),
-not an empty successful page or a full-file request fallback. The 512 MiB history
+not an empty successful page or a full-file request fallback. In preserve mode, the 512 MiB history
 budget stops ingestion with `HISTORY_BUDGET_EXCEEDED` rather than deleting existing
 history/raw files; the last bounded transaction can overshoot the threshold.
 There is no automatic retention policy or new user configuration in this step.
@@ -598,34 +598,68 @@ until the existing bound probe confirms the loaded bytes.
 
 ## Observation history and raw retention
 
-The console's live reader does not wait for the derived SQLite history index.
-Its existing 512 MiB DB+WAL limit is unchanged: warning begins at80%, indexing
-pauses at90%, and raw observations can remain live. A full existing index can be
-queried read-only. Missing/corrupt storage is not returned as an empty successful
-history. Current pose, last-known pose and historical replay are separate states.
+New live-demo runs default to **continuous recording**. Old observations are
+removed within a bounded budget; this is not lossless evidence retention. Select
+`--recording-mode preserve` to keep observations without automatic deletion.
+Existing states are never silently converted. Missing policies retain legacy
+behavior, not an inferred deletion permission.
 
-New live-demo states declare `raw-policy.json`: 64 MiB segments, 1 GiB total raw
-budget for the declared `demo-<role>.jsonl` files, and no automatic deletion. One
-maximum active segment per role is reserved in that budget. The blackbox and
-other files are outside this policy; this is not a whole-filesystem quota.
+The default raw budget is **1 GiB per run** (shared by four roles), with 64 MiB
+segments. `--raw-budget-mib 512..4096` selects the total budget. Continuous mode
+partitions the budget by role; each role reserves one active segment. Thus a role
+may exhaust its allocation while the aggregate still has space. The role-owned
+`evidence/runtime/streams/<role>/` directories preserve planner/observer UID
+separation. Completed segments under `archive/` are removed oldest first; an
+archive held by an index reader is skipped, and an unavailable budget drops a
+new observation rather than blocking a command callback. Pending reclamation and
+rotation are recorded for recovery. Only policy-declared observation streams
+are eligible: **blackbox, keys, other logs and SQLite are not in the raw quota**.
 
-The existing ownership preparation allocates empty replacement slots with each
-writer's UID/GID. The base/observer rotates near90% outside command callbacks,
-preserving the planner's inability to rename directory entries or write another
-role's log. Writers recheck the locked inode before appending. Archive hashing
-happens after releasing append locks. Pending renames are recorded durably;
-ambiguous recovery is refused rather than overwriting an unknown generation.
+Actor callbacks enqueue bounded observations (256 records, each at most 64 KiB).
+A separate worker writes them. Queue overflow or disk errors lose observations,
+not authorization checks. The per-role writer status reports dropped counts,
+first/last loss and last error; missing/stale status is UNKNOWN, never zero loss.
+The process can remain alive while observations are unavailable. This is not a
+claim that motion or completion has been observed. A read-only disk may prevent
+writing even the error status; the console must treat stale data accordingly.
 
-The index retains an opened old generation to EOF, verifies sealed archive
-hashes, preserves its logical origin across byte-identical archive restoration,
-and backfills only as replay. Missing or altered archives leave coverage
-incomplete. Selecting a new index creates a new cursor epoch; old cursors are
-not silently interpreted against the new database. Existing indexes and raw
-files are not deleted as part of that operation.
+The derived `evidence/console-history.sqlite3` **plus WAL** has its own 512 MiB
+budget (`--history-budget-mib 16..512`). In continuous mode, at 80% the worker
+removes the oldest half of indexed events, changes the cursor epoch and performs
+checkpoint/vacuum to reclaim space. It retains source offsets so removed rows
+are not simply reimported. This is capacity retention, not a promised number of
+days. Preserve mode keeps the original warning at 80% and pause at 90%; a paused
+index alone does not stop live reads, but exhausted raw storage can do so.
+The telemetry collector's seven-day index policy is a separate system.
 
-When the archive budget is exhausted, the policy reports `LIMIT_REACHED`. The
-writer may then reach its active-file limit and observation can become
-unavailable; unlimited retention on finite storage is not promised. This code
-never submits a plan, restarts a robot or calls a movement/stop API. Existing
-states without this policy retain their former append behavior and are marked
-unconfigured. They are not silently migrated, compressed or cleaned up.
+The console **Recording storage** panel lists each raw file's role,
+bytes and active/archive status, raw used/remaining percentages, role allocation,
+writer loss status, DB+WAL bytes, complete run-folder bytes and filesystem free
+space. Run-folder size includes files outside the raw budget; errors/partial
+scans are reported as unknown. The path can be copied. No export of keys or
+whole-run archive is offered. The read-only local endpoint is
+`GET /api/v2/storage`; it returns a background-cached snapshot, not an atomic
+filesystem transaction. Recording metadata is local observation, not signed
+proof of completeness.
+
+A single-robot console can start a new recording with the other policy.
+`GET /api/recording` returns the active `mode` and `run_id`. `POST /api/recording`
+accepts exactly three fields: `mode`, the current `run_id` and `confirmed: true`.
+The client names neither a folder nor a command. The launcher stops the stack,
+allocates a sibling folder, starts the stack again and answers success only when
+the recorder policy it applied equals the requested mode. A malformed request is
+refused with 400. A stale `run_id`, the mode that is already active, a second
+request in progress or a running control operation is refused with 409. A start
+that fails answers 503, and the console then has no active run: the launcher
+does not return to the stopped run. Earlier run folders are not modified. The
+fleet console has no such control.
+
+Use `--state /absolute/new/empty/directory` outside the source tree. Direct demo
+launchers default to `~/PAIL-runs/<kind>-<unique>/`, not temporary storage. The
+evaluation wrapper continues to require an explicit state path. Settings apply
+to new runs only; restarting a preserved state does not erase its files.
+
+Trust expiry remains an independent fail-closed condition. Storage rotation or
+choosing a new index does not renew trust, reset a version floor, grant a token,
+restart a robot, or prove a physical stop. The existing trust panel and verified
+management renewal requirements still apply.

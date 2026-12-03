@@ -58,7 +58,8 @@ find "$WORK/assets" -type d -exec chmod 755 {} + ; find "$WORK/assets" -type f -
 #    The importer writes the names of TWO scratch directories into the USD `doc` strings ("/tmp/tmpXXXXXXXX/" and
 #    "/tmp/urdf_import_<robot>_<random>/"), also inside the binary crate payloads/geometries.usd, so the raw tree
 #    hash differs on every run (P15-L1, P16-M1). assets_sha256_normalized exports binary layers to USDA text with
-#    pxr and normalizes both paths; it is the value to compare across runs. assets_sha256 (raw) is what the
+#    pxr and normalizes both paths (and the third one the 6.2.0 importer writes, ".asset-transformer-<random>/");
+#    it is the value to compare across runs. assets_sha256 (raw) is what the
 #    profile pins for THIS tree. semantics (joints, prims, meshes, masses) is what the gate's test depends on.
 chmod 644 "$HERE/asset_tree_hash.py" 2>/dev/null || true   # the image runs unprivileged; a 0600 checkout cannot be read there
 docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint bash \

@@ -38,6 +38,11 @@ ROLES = {
     'issuer': 'Dockerfile.issuer',
     'tb3_gate': 'docker/Dockerfile.gate',
 }
+# 0.2.6: roles some architectures add to the three every bundle has. The Jazzy gate (amd64) is the gate recipe on the
+# Jazzy base; which architectures build which role is target_platform.image_roles, read through roles(arch).
+VARIANT_ROLES = {
+    'tb3_gate_jazzy': 'docker/Dockerfile.gate',
+}
 ARCHITECTURES = ('arm64', 'amd64')
 # Not inputs. Release identity travels in labels: the same inputs under another release id are the same image.
 # PAIL_BUILD_JOBS is how many compilers run at once, which every builder chooses for its own memory; counting it
@@ -233,14 +238,44 @@ def _collect(root, source, rules, files):
         raise InputError('COPY source is missing from the build context (absent or removed by the ignore file): ' + source)
 
 
+def recipe(role):
+    """Dockerfile path of a role inside its build context."""
+    if role in ROLES:
+        return ROLES[role]
+    if role in VARIANT_ROLES:
+        return VARIANT_ROLES[role]
+    raise InputError('unknown role %r (known: %s)' % (role, ', '.join(sorted(list(ROLES) + list(VARIANT_ROLES)))))
+
+
+_recipe_of = recipe   # compute() keeps `recipe` as the name of the path it read
+
+
+def roles(arch):
+    """Image roles built for one architecture (the table is ros_distro.image_roles)."""
+    import ros_distro
+    return ros_distro.image_roles(arch)
+
+
+def role_build_args(role):
+    """Build arguments a role fixes by itself. The gate of a non-default distribution is the gate recipe on that
+    distribution's pinned base, so the base is part of the role and not a choice of the caller."""
+    import ros_distro
+    distro = ros_distro.role_distro(role) if role in ROLES or role in VARIANT_ROLES else None
+    return {} if distro in (None, ros_distro.DEFAULT) else {'PAIL_ROS_BASE': ros_distro.BASE_IMAGES[distro]}
+
+
 def compute(root, role, arch, build_args=None):
     """Input record of one role's image for the build context at `root`."""
-    if role not in ROLES:
-        raise InputError('unknown role %r (known: %s)' % (role, ', '.join(sorted(ROLES))))
+    _recipe_of(role)
     if arch not in ARCHITECTURES:
         raise InputError('unknown architecture %r (known: %s)' % (arch, ', '.join(ARCHITECTURES)))
+    if role not in roles(arch):
+        raise InputError('role %s is not built for %s' % (role, arch))
+    if 'PAIL_ROS_BASE' in (build_args or {}):
+        raise InputError('PAIL_ROS_BASE is fixed by the role (%s), not passed by the caller' % role)
+    build_args = dict(build_args or {}, **role_build_args(role))
     root = Path(root)
-    recipe = ROLES[role]
+    recipe = _recipe_of(role)
     dockerfile = root / recipe
     if not dockerfile.is_file() or dockerfile.is_symlink():
         raise InputError('Dockerfile of role %s not found in the build context: %s' % (role, recipe))

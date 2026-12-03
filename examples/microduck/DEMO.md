@@ -333,6 +333,7 @@ Ctrl-C in the `demo.py` terminal. In the printed `STATE` directory:
 | `BLOCK ERR_CONSTRAINT` with detail `step.max_duration_s: now=… deadline=… overrun_ms=…` | A command reached the adapter after the step's permit ran out (the number is by how much). The planner of this demo stops one period early and the restart waits for every actor, so it indicates a deadline overrun that needs its own evidence and diagnosis; if it does, read `evidence/runtime/demo-planner.jsonl` for a `reply_lag_s` above 0.1 or a reconnect during the plan. |
 | The judge fails a different scene each run with `control moved 0.38 m, want 0.30 ± 0.05`, a turn that overshoots, or `requested velocity stayed nonzero after stop acknowledgement` | The host delayed a command by a few hundred milliseconds; the fake kept its last velocity meanwhile. Seen on a Docker Desktop VM that was out of swap and shared with many other containers; one `0.359 m` after a fleet restart was also reported from an otherwise idle Linux VM (2026-10-09), so an idle host lowers the odds but is not a guarantee. The observer integrates the pose over the robot's own sample clock, so a stall of the observer itself no longer changes the number. The judge's tolerances are deliberately not widened. Run the judge again and keep the failed run's output (`--out`), including its `.events.jsonl`. |
 | Every scene from some point on fails with `not observed … first motion`, and the judge's summary adds `the gate refused N commands with ERR_CLOCK_DRIFT` | The adapter saw its own wall clock step. The gate refuses every command with `ERR_CLOCK_DRIFT` once the difference between wall and monotonic time has moved more than 500 ms since the adapter started — by design, and not a policy refusal. The usual cause is a VM time-synchronisation agent that **steps** the guest clock: Lima's `lima-guestagent` jumps it by about 100 ms every 20 s and crosses the bound within minutes. Once the clock is quiet, press `restart robot side` (scene R, the console button): the accumulation starts from zero. Prefer a host that slews time (chrony, systemd-timesyncd); the evaluation launcher's `doctor` warns about steps and such agents in its `clock` row. A physical robot sees the same after an NTP step — put it in the operating procedure. |
+| On Docker Desktop (macOS), the judge fails scene 5 with `not observed within 10s: motion resumes within the permit`, and the run's `.events.jsonl` shows `control_unreadable` from the planner, the observer and the evidence process | The demo's processes read the console's control file through a macOS bind mount, which can serve a torn read of that file for longer than the readers tolerate; the planner then keeps its old speed, every command stays refused (`ERR_CONSTRAINT`) and the step ends on its timer. Seen once in six fleet judge runs of the 0.2.6 evaluation on macOS, never on Linux; there was no drive while the commands were refused. Run the judge again and keep the failed run's output. |
 | `Console not reachable` from the judge | Start `demo.py up` first, or pass `--url` with the port you chose. |
 | Dashboard shows no rows | Wait two ticks; then check `evidence/ledger/` has segment files and `evidence/dashboard.log`. |
 
@@ -797,3 +798,47 @@ Standalone software runtime containers and native console HTTP workers (at most
 32, accept backlog 8) are bounded. This does not put a native process in an OS cgroup.
 Measure actual process RSS/CPU and cgroup throttling separately; an unavailable
 measurement is not a successful resource check or evidence of a stopped robot.
+
+## Recording storage
+
+A new run records observations inside a fixed storage budget. The default is
+`--recording-mode continuous`: when the budget fills, the oldest observation
+records are removed automatically, so this mode is not complete evidence
+retention. Choose `--recording-mode preserve` to keep every observation of the
+run. In that mode nothing is deleted automatically, and recording of new
+observations stops when the budget is reached.
+
+```sh
+python3 examples/microduck/demo.py start --recording-mode preserve --raw-budget-mib 2048
+```
+
+- `--raw-budget-mib` (default 1024, range 512 to 4096) is the total size of the
+  raw observation files of one run. It is divided among the recording roles.
+- `--history-budget-mib` (default 512, range 16 to 512) is a separate budget for
+  the search index: the SQLite database and its write-ahead log.
+- `evaluation.py microduck` accepts the same three options and passes them to
+  this launcher.
+- Without `--state`, this launcher creates a new folder under `~/PAIL-runs/`.
+  The evaluation launcher still requires an explicit `--state`. Give it a new
+  empty directory outside the source tree.
+
+The **Recording storage** panel of the console shows the folder of the run, each
+raw file with its role and size, the used and remaining share of the budget, and
+observation loss per role. A measurement that could not be completed is shown as
+unknown, not as zero.
+
+To change the policy while the console is open, use **Start new recording** in
+that panel. After you confirm, the launcher stops the current demo and starts it
+again with the other policy in a new folder beside the current one. The records
+of the previous run stay in their folder; the policy of an existing run is never
+changed in place. If the new run does not start, the console reports the failure
+and does not return to the stopped run. This control belongs
+to the single-robot console. A fleet started with `--fleet` gives the three
+options to every robot's run, and the fleet console has no such control.
+
+The raw budget covers observation records only. The Issuer blackbox, keys, other
+logs and the search index are outside it, and the panel reports them separately.
+A running process does not prove that observations are fresh or that the robot
+moved: stale and lost observations stay marked as such. Trust expiry still
+blocks authorization, and storage maintenance does not extend it. See
+[shared retention details](../common/README.md#observation-history-and-raw-retention).

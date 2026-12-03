@@ -9,6 +9,7 @@ This document is self-contained; no private design document is required.
 |---|---|---|
 | Decision library | `libpail_gate/` | Verify the original signed token bytes, validity, identity and action constraints |
 | Robot gateway | `cloud/cmd/pail_robot_agent/` | Public token relay, delegated windows, report delivery and recovery |
+| Single-host supervisor | `cloud/cmd/pail_split/` | Start `pail_cloud` and `pail_robot_agent` in one container for the single-host profile, wait for the Issuer's stop sequence and exit with the Issuer's code; `pail_split hold` only holds a network namespace |
 | Issuer | **Binary only**, separate evaluation image | Policy/skill judgment, signed issuance, journal-backed authority and replay |
 | ROS 2 gate | `robot/pail_pep_gate/` | Check commands against current authority and observation prerequisites |
 | Motion bridge | `robot/pail_motion_bridge/` | Forward authorized commands; emit zero after permit loss/deadman expiry |

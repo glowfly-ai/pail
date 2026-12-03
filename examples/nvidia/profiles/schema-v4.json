@@ -60,7 +60,8 @@
         "ros": {
           "type": "string",
           "enum": [
-            "humble"
+            "humble",
+            "jazzy"
           ]
         }
       }
@@ -201,7 +202,8 @@
           "type": "string",
           "enum": [
             "6.0.0",
-            "6.0.1"
+            "6.0.1",
+            "6.2.0"
           ]
         },
         "asset_dir": {

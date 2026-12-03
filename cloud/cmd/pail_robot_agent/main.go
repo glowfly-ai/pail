@@ -519,6 +519,9 @@ func (p *northProxy) CancelPlan(ctx context.Context, req *pb.CancelPlanRequest) 
 // ordered forwarding, retry until acknowledged, durable across restarts.
 
 type tokenProxy struct {
+	// seen remembers the ids of recent non-mutating reports so that a gate's resend of the same report
+	// (same report id) is queued once (stop_report_dedup.go).
+	seen         seenReports
 	routeVersion func() uint64
 	tokenpb.UnimplementedTokenServiceServer
 	c      tokenpb.TokenServiceClient

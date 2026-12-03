@@ -45,7 +45,7 @@ def prepare(state,profile,core,fixture=False):
     if core==state or core in state.parents or state in core.parents:raise ValueError('source and state must be disjoint')
     doctor=collect(profile,state)
     if doctor['overall']!='PASS':raise ValueError('preflight '+doctor['overall']+': '+json.dumps(doctor['checks']))
-    binding=validate_core(core)
+    binding=validate_core(core,profile)
     if profile['target']=='jetson' and binding['architecture']!='arm64':raise ValueError('Jetson image architecture')
     if profile['schema_version']==4:
         from isaac_runtime import validate_inputs
@@ -118,7 +118,7 @@ class ObservationTracker:
 def serve(state):
     data=read(state/'prepared.json');profile=data['profile'];rig=Rig(state)
     if load_profile_digest(profile)!=data['profile_digest']:raise ValueError('profile changed')
-    if helper_hashes()!=data['helper_hashes'] or source_hashes(Path(data['core']))!=data['source_hashes'] or validate_core(Path(data['core']))!=data['runtime']:
+    if helper_hashes()!=data['helper_hashes'] or source_hashes(Path(data['core']))!=data['source_hashes'] or validate_core(Path(data['core']),profile)!=data['runtime']:
         raise ValueError('prepared input changed')
     with exclusive(state):
         read_journal(state)

@@ -311,6 +311,7 @@ RESULT=PASS 15/15 OUT=demo-scenes-results.json
 | 상세가 `step.max_duration_s: now=… deadline=… overrun_ms=…` 인 `BLOCK ERR_CONSTRAINT` | 스텝의 허가가 끝난 뒤 명령이 어댑터에 닿았다(수치는 얼마나 늦었는지). 이 데모의 플래너는 한 주기 일찍 멈추고 재시작은 모든 액터를 기다리므로 정상 실행에서는 나오지 않는다; 나오면 `evidence/runtime/demo-planner.jsonl` 에서 0.1 을 넘는 `reply_lag_s` 나 계획 중 재접속을 찾는다. |
 | 판정기가 실행마다 다른 장면에서 `control moved 0.38 m, want 0.30 ± 0.05`, 과회전, `requested velocity stayed nonzero after stop acknowledgement` 로 실패 | 호스트가 명령을 수백 밀리초 늦게 전달했고 그동안 fake 가 마지막 속도를 유지했다. swap 이 소진되고 다른 컨테이너가 많은 Docker Desktop VM 에서 관측했고, 한가한 리눅스 VM 에서도 fleet 재시작 뒤 `0.359 m` 가 한 번 보고됐다(2026-10-09). 한가한 호스트는 확률을 낮출 뿐 보장이 아니다. 관측자는 로봇 자신의 샘플 시계로 자세를 적분하므로 관측자 자체의 지연은 수치를 바꾸지 않는다. 판정 허용 오차는 일부러 넓히지 않는다. 다시 돌리고 실패한 실행의 출력(`--out`, `.events.jsonl` 포함)은 보존한다. |
 | 어느 장면부터 전부 `not observed … first motion` 으로 실패하고, 판정기 요약에 `the gate refused N commands with ERR_CLOCK_DRIFT` 가 붙는다 | 어댑터가 자기 벽시계가 튀는 것을 봤다. 게이트는 벽시계와 단조시계의 차이가 어댑터 기동 이후 누적 500 ms 를 넘으면 설계대로 모든 명령을 `ERR_CLOCK_DRIFT` 로 거부한다(정책 거부가 아니다). 흔한 원인은 게스트 시계를 **계단식으로** 맞추는 VM 시간 동기화 에이전트다 — Lima 의 `lima-guestagent` 는 약 20 초마다 100 ms 안팎을 점프시켜 몇 분이면 한계를 넘는다. 시계가 조용해진 뒤 `로봇 쪽 재시작`(장면 R, 콘솔 버튼)을 누르면 누적이 0 으로 돌아간다. 시간을 slew 하는 호스트(chrony/systemd-timesyncd)를 쓰고, 평가 런처의 `doctor` 가 `clock` 항목에서 점프와 에이전트를 경고한다. 실물 로봇에서도 NTP step 으로 같은 일이 난다 — 운영 절차에 넣는다. |
+| Docker Desktop(macOS)에서 판정기가 장면 5를 `not observed within 10s: motion resumes within the permit` 로 실패하고, 그 실행의 `.events.jsonl` 에 플래너·관측기·증거 프로세스의 `control_unreadable` 가 있다 | 데모 프로세스는 콘솔의 제어 파일을 macOS bind mount 너머로 읽는데, 이 마운트가 그 파일의 깨진 내용을 읽는 쪽이 견디는 것보다 오래 보여 줄 수 있다. 그러면 플래너가 옛 속도를 계속 보내고, 명령은 모두 거부되며(`ERR_CONSTRAINT`), 걸음은 타이머로 끝난다. 0.2.6 평가의 macOS fleet 판정 6회 가운데 1회 나왔고 Linux 에서는 나오지 않았다. 명령이 거부되는 동안 주행은 없었다. 판정기를 다시 돌리고 실패한 실행의 출력은 보관한다. |
 | 판정기가 `Console not reachable` | 먼저 `demo.py up` 을 띄우거나, 고른 포트를 `--url` 로 준다. |
 | 대시보드에 행이 없다 | 두 틱 기다린 뒤 `evidence/ledger/` 에 세그먼트 파일이 있는지, `evidence/dashboard.log` 를 본다. |
 
@@ -668,3 +669,41 @@ Docker VM 자체의 메모리는 builder 3 GiB와 daemon·다른 작업의 여�
 단독 소프트웨어 runtime의 컨테이너와 native 콘솔 HTTP worker(최대 32개, 대기열 8개)는
 상한이 있습니다. native 프로세스에 OS cgroup이 있다는 뜻은 아닙니다. 실제 RSS/CPU와
 cgroup throttling을 별도로 측정해야 하며, 관측 불가는 정상/정지/성능 통과가 아닙니다.
+
+## 기록 저장소
+
+새 실행은 정해진 저장 용량 안에서 관측을 기록합니다. 기본값은
+`--recording-mode continuous`입니다. 이 모드는 용량이 차면 가장 오래된 관측 기록부터
+자동으로 지우므로, 모든 증거를 보존하는 모드가 아닙니다. 실행의 관측을 모두 남기려면
+`--recording-mode preserve`를 선택하십시오. 이 모드는 아무것도 자동으로 지우지 않으며,
+용량에 도달하면 새 관측의 기록을 멈춥니다.
+
+```sh
+python3 examples/microduck/demo.py start --recording-mode preserve --raw-budget-mib 2048
+```
+
+- `--raw-budget-mib`(기본 1024, 범위 512~4096)는 한 실행의 원본 관측 파일 전체 크기이며,
+  기록 역할별로 나누어 씁니다.
+- `--history-budget-mib`(기본 512, 범위 16~512)는 검색 색인(SQLite 데이터베이스와 그
+  write-ahead log)에 따로 주는 용량입니다.
+- `evaluation.py microduck`도 같은 세 옵션을 받아 이 실행기에 전달합니다.
+- `--state`를 주지 않으면 이 실행기가 `~/PAIL-runs/` 아래에 새 폴더를 만듭니다. 평가
+  실행기는 여전히 `--state`를 명시해야 합니다. 소스 트리 밖의 새 빈 디렉터리를
+  지정하십시오.
+
+콘솔의 **기록 저장소** 패널은 실행 폴더, 원본 파일별 역할과 크기, 용량의 사용 비율과 남은
+비율, 역할별 관측 유실을 보여 줍니다. 끝내지 못한 측정은 0이 아니라 "알 수 없음"으로
+표시합니다.
+
+콘솔을 연 채로 정책을 바꾸려면 그 패널의 **새 기록 시작**을 사용하십시오. 확인하면 실행기가
+현재 데모를 내리고, 현재 폴더 옆의 새 폴더에서 다른 정책으로 다시 띄웁니다. 이전 실행의
+기록은 그 폴더에 그대로 남으며, 이미 있는 실행의 정책을 제자리에서 바꾸지 않습니다. 새
+실행이 뜨지 않으면 콘솔은 실패를 알리고, 내린 실행으로 되돌아가지 않습니다. 이 조작은 로봇 한 대
+콘솔에만 있습니다. `--fleet`으로 띄운 fleet은 세 옵션을 각 로봇의 실행에 전달하며, fleet
+콘솔에는 이 조작이 없습니다.
+
+원본 용량은 관측 기록만 셉니다. 이슈어 blackbox, 키, 다른 로그, 검색 색인은 그 밖에 있고
+패널이 따로 보여 줍니다. 프로세스가 살아 있다는 것은 관측이 최신이라거나 로봇이 움직였다는
+증거가 아닙니다. 오래되었거나 유실된 관측은 그렇게 표시된 채로 남습니다. 신뢰 만료는
+여전히 인가를 막으며, 저장소 정리가 그 기한을 늘리지 않습니다. 자세한 내용은
+[공용 보존 설명](../common/README.md#observation-history-and-raw-retention)(영문)을 보십시오.

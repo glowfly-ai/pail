@@ -12,7 +12,8 @@
 | 필드 | 의미 |
 |---|---|
 | completion_result | not_requested / rejected / accepted |
-| completion_reason | 게이트 reason_code와 구분되는 이슈어 수용 결과 사유 |
+| completion_reason | 게이트 reason_code와 구분되는 이슈어 수용 결과 사유: `NOT_COMPLETION`, `COMPLETION_SIGNAL_MATCHED`, `COMPLETION_NOT_ACCEPTED`, `COMPLETION_WHILE_WITHHELD` |
+| withheld_by | `COMPLETION_WHILE_WITHHELD`일 때만. 걸려 있던 보류: `SAFE_STOP`, `LOCKDOWN`, `ATTESTATION`, `OPS_HOLD` |
 | consumed_sequence_index | accepted일 때만 필수. 실제 소비한 토큰 순번 |
 | next_expected_index | accepted일 때만 필수. 소비 순번 + 1 |
 | lease_reported_at_after | accepted일 때만 필수. 위임 없으면 0, 있으면 소비 순번 |
@@ -21,6 +22,28 @@
 거부한다. 과거 기록의 결과 부재는 수용이 아니라 미상이다.
 이슈어는 토큰·체인·위임 범위와 완료 규칙을 먼저 확인한 뒤 수용 기록을 쓴다.
 잘못된 신호는 rejected 보고로 남기고 소비 순번을 붙이지 않는다.
+
+이 검사를 통과한 완료라도 Issuer가 그 로봇에게 토큰을 내주지 않는 동안(안전 정지·잠금, 인증이
+필요하나 유효하지 않음, 관리 보류)에는 받아들이지 않는다. completion_reason
+`COMPLETION_WHILE_WITHHELD`, 보류 종류 `withheld_by`와 함께 rejected로 남기고, 같은 단계에서 체인을
+폐기한다(`CHAIN_REVOKED`, 원인 `COMPLETION_WHILE_WITHHELD`, 이 기록에도 `withheld_by`가 실린다). 보류
+중에 끝난 단계는 끝난 것으로 치지 않고 계획은 거기서 이어지지 않는다. 위임 창의 위치는 이 판단에 쓰지
+않는다.
+
+이 규칙에서 따라 나오는 것:
+
+- 판단은 보고가 도착한 때에 한다. 보류 직전에 끝난 단계라도 그 보고가 보류 중에 도착하면 똑같이
+  거부된다.
+- 안전 정지는 보고된 로봇의 것이다. 위조 계열 보고가 지목한 로봇은 운영자가 그 로봇을 해제할
+  때까지 멈추고, 그 사이에 끝난 단계는 계획을 잃는다. 다른 로봇은 영향이 없다. 로봇 하나로 범위를 정할
+  수 없을 때(`API_SURFACES.ko.md` §5.2)와 잠금에서는 전체에 걸린다. 필수 인증이 끊긴 로봇도 그
+  로봇에 대해 같은 결과가 난다.
+- 승격된 Issuer의 플릿 census는 이 보류에 들지 않는다. 로봇의 census가 대기 중인 동안에도 그 로봇의
+  완료는 평소대로 받아들이고 계획은 이어진다. 완료와 census는 같은 게이트웨이 연결로 가며 어느 쪽이
+  먼저 도착할 수도 있다. 로봇이 알린 위치를 Issuer의 저널이 설명하지 못하면 census가 그 자리에서 체인을
+  폐기하므로, 그 뒤의 완료는 활성이 아닌 체인의 완료로서 거부된다. Issuer 재시작 뒤 자기 동작이
+  불확실한 로봇도 이 규칙의 보류가 아니다.
+- 정지만 기록하는 보고(완료가 아닌 `BLOCK`)는 이 규칙의 대상이 아니며 권한에 아무 효과가 없다.
 
 ## 상태 효과의 정본은 한 기록
 

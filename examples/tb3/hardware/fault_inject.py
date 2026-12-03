@@ -69,6 +69,41 @@ import sys
 import time
 import urllib.request
 
+sys.dont_write_bytecode = True   # P23-L2: the import below must leave no __pycache__ in the delivered tree
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, 'common'))
+from raw_retention import RetentionError, observation_files  # noqa: E402
+
+# Of an archived segment only the end can belong to the run under test: a run lasts minutes and the demo
+# participants write well under 1 MiB a minute.
+ARCHIVE_TAIL_BYTES = 8 * 1024 * 1024
+
+
+def observation_rows(rt, name):
+    """Rows of one participant log (`demo-<role>.jsonl`) of the console state, wherever this run records them.
+
+    The software demo records `continuous` by default since 0.2.5 and keeps a role's rows under
+    evidence/runtime/streams/<role>/; `--recording preserve` and the hardware console keep
+    evidence/runtime/demo-<role>.jsonl. The layout is asked from the module that writes it. A log that does
+    not exist (no drive observer on the software demo, nothing written yet) has no rows."""
+    out = []
+    files = observation_files(rt, name[len('demo-'):-len('.jsonl')])
+    for path in files:
+        try:
+            with open(path, 'rb') as f:
+                if path is not files[-1]:
+                    size = os.fstat(f.fileno()).st_size
+                    if size > ARCHIVE_TAIL_BYTES:
+                        f.seek(size - ARCHIVE_TAIL_BYTES)
+                        f.readline()
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+        except FileNotFoundError:
+            continue
+    return out
+
 
 def docker_command(argv, robot_ssh, remote_containers):
     """Route only an explicit container operand, never a script/string match."""
@@ -118,17 +153,10 @@ def main():
             return json.loads(r.read())
 
     def rows(name):
-        p = os.path.join(rt, name)
-        out = []
-        if not os.path.exists(p):
-            return out
-        with open(p) as f:
-            for line in f:
-                try:
-                    out.append(json.loads(line))
-                except ValueError:
-                    pass
-        return out
+        try:
+            return observation_rows(rt, name)
+        except RetentionError as ex:
+            raise SystemExit('refused: the recording layout under %s cannot be read (%s)' % (rt, ex))
 
     # Hardware console: the drive observer mirrors what the vendor driver received (sample_mono).
     # Software demo: the simulated base logs every drive command it received (mono).

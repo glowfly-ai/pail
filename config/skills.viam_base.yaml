@@ -1,0 +1,29 @@
+# Skill registry — Viam base (viam-server `rdk:component:base`, fake or real). See spec/SKILLS.md.
+# One row per treatment-table skill of adapters/grpc_interposer/interposer.yaml. The
+# interposer measures the request by proto reflection: SetVelocity carries both speeds,
+# MoveStraight only the linear one, Spin only the angular one. MoveStraight/Spin are
+# blocking RPCs — their response is the robot's completion report (SK-3 robot_report).
+version: 1
+robot_class: viam_base
+skills:
+  - name: move
+    classes: [MOVE]
+    evidence: {when: none}
+    envelope: [sls.linear_mps, sls.angular_rps, step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: duration}
+    safe_state: stop_zero_twist
+  - name: move_straight
+    classes: [MOVE]
+    evidence: {when: none}
+    envelope: [sls.linear_mps, step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: robot_report}
+    safe_state: stop_zero_twist
+  - name: spin
+    classes: [MOVE]
+    evidence: {when: none}
+    envelope: [sls.angular_rps, step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: robot_report}
+    safe_state: stop_zero_twist

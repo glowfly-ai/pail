@@ -73,11 +73,21 @@ python3 evaluation.py test-adapter --adapter-binary /absolute/my-pail-duckd \
 
 ```sh
 ( set -e; cd "$EVAL"
-  IMG=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["images"]["microduck"]["id"])' images.lock.json)
-  C=$(docker create "$IMG"); docker cp "$C:/usr/local/bin/pail-duckd" /tmp/reference-pail-duckd; docker rm "$C" >/dev/null
-  python3 evaluation.py test-adapter --adapter-binary /tmp/reference-pail-duckd --state /tmp/ad-reference )
+  export PYTHONPATH="$EVAL/pail-core/examples/common" PYTHONDONTWRITEBYTECODE=1
+  IMG=$(python3 -c 'import json; from target_platform import image_tags; lock=json.load(open("images.lock.json")); print(image_tags(lock["release_id"], lock["architecture"])["microduck"])')
+  EXPECTED=$(python3 -c 'from evaluation_runtime import runtime_images; print(runtime_images("pail-core")["microduck"])')
+  C=$(docker create --pull=never "$IMG")
+  trap 'docker rm "$C" >/dev/null' EXIT
+  test "$(docker inspect --format '{{.Image}}' "$C")" = "$EXPECTED" || { echo "Image does not match the loaded bundle: $IMG" >&2; exit 1; }
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/ad-reference.XXXXXX"); echo "Reference test directory: $WORK"
+  docker cp "$C:/usr/local/bin/pail-duckd" "$WORK/pail-duckd"
+  python3 evaluation.py test-adapter --adapter-binary "$WORK/pail-duckd" --state "$WORK/state" )
 # PASS_WITH_LIMITATIONS 17 pass / 0 fail / 1 skip; run.json custom_adapter.sha256 == sha256sum of the file
 ```
+
+다른 아키텍처의 꾸러미를 에뮬레이션으로 살펴볼 때(예: Apple Silicon 에서 amd64 꾸러미)는 이 블록이
+`ARCH_MISMATCH` 로 끝납니다. 그렇게 살펴보려면 `test-adapter` 명령에 `--allow-emulation` 을 직접
+더하십시오. 그 실행은 `emulated: true` 로 기록되며 그 꾸러미의 측정이 아닙니다.
 
 **2단계 — 작업 사본에서 직접 빌드**합니다(온라인; 배포 트리는 그대로 둠). 준비물(Ubuntu 24.04):
 apt `cmake protobuf-compiler libsodium-dev libyaml-cpp-dev pkg-config build-essential git python3-venv`

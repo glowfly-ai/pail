@@ -35,6 +35,7 @@ There is no launcher for this live topology in the tree: a live rig is site-spec
 The release examples are the first-use path; operating such a rig is not required to
 install or evaluate PAIL.
 
-Microduck and Viam adapter implementations are separate release targets. Their scenario
-helpers or registry rows do not mean their full implementations or real hardware support
-are included here. See [../spec/ADAPTERS.tsv](../spec/ADAPTERS.tsv).
+The Microduck adapter (`adapters/microduck/`) and the gRPC interposer for Viam's base API
+(`adapters/grpc_interposer/`) are experimental and optional. Their source, scenario helpers and
+registry rows are in this tree; that does not mean real hardware support. Both were measured
+against fake robots only. See [../spec/ADAPTERS.tsv](../spec/ADAPTERS.tsv).

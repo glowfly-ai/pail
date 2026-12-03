@@ -21,7 +21,7 @@ versions shipped in one release together; see [COMPATIBILITY.md](COMPATIBILITY.m
 | Force / joint bounds | Guardrail vocabulary | Vocabulary is not proof an adapter measures/enforces a value | Declare only supported measures. Adding a name does not implement force control |
 | Human approval | Application before `SubmitActionPlan`; separate robot-operations approval API | Management approval is not per-physical-action approval | OEM can gate submission upstream, with authenticated non-bypassable routing. Issuer-side approval verification needs an explicit contract |
 | Gate decision | Adapter ABI and `ReportDecision` | Permit/block decision, reported completion and issuer acceptance are separate facts | Use original signed bytes and preserve report identity |
-| Completion | Skill `complete.signal`, completion report | Supported signal governs consumption. Journal v10 records issuer acceptance explicitly | See [COMPLETION_JOURNAL.md](COMPLETION_JOURNAL.md). Reported/accepted completion does not prove physical success |
+| Completion | Skill `complete.signal`, completion report | Supported signal governs consumption. Journal v10 records issuer acceptance explicitly. A step must carry a duration; a completion that arrives while the issuer withholds from the robot is refused and ends the plan; a step whose token expired is not completed | See [COMPLETION_JOURNAL.md](COMPLETION_JOURNAL.md). Reported/accepted completion does not prove physical success |
 | Evidence | Blackbox and public verifiers | Checks supported signatures, hash chains and evidence claims against supplied trust roots | Missing inputs are not success. Offline integrity verification is not full issuer-policy or sensor-truth proof |
 
 ## Robot and adapter scope

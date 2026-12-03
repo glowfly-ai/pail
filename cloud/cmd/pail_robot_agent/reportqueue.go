@@ -362,9 +362,10 @@ func (q *reportQueue) replayFatalWAL() {
 func (q *reportQueue) RunID() string { return q.runID }
 
 // stamp fills the delivery metadata on a report the gate just handed us. The
-// decided time is this agent's receipt time: gate and agent share the robot
-// and its clock, and changing three adapters to send their own time is not
-// worth milliseconds.
+// decided time is this agent's receipt time unless the gate stated its own:
+// gate and agent share the robot and its clock, and for most reports the
+// difference is milliseconds. A stop record is resent until acknowledged, so
+// the gate states the time of the decision and every resend is dated at the stop.
 func (q *reportQueue) stamp(req *tokenpb.ReportDecisionRequest) {
 	if req.GetAgentRunId() != "" && req.GetAgentSeq() != 0 {
 		return

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace pail_pep_gate {
@@ -86,6 +87,23 @@ public:
       const std::string &token_id,const std::string &decision,const std::string &reason_code,
       const std::string &detail,const std::string &report_id) {
     return ReportDecisionIdentified(robot_id,chain_id,token_id,decision,reason_code,false,true,detail,report_id)
+      ? ReportOutcome::Confirmed : ReportOutcome::Retry;
+  }
+  // The record of a stop (the decision that ended a held permit): a non-fatal BLOCK with an identity and a decision
+  // time fixed by the caller, so that a resend is the same report and is dated at the stop. The
+  // default delivers it as an identified report and drops the time (providers without an issuer).
+  virtual bool ReportStop(const std::string &robot_id,const std::string &chain_id,const std::string &token_id,
+      const std::string &reason_code,const std::string &detail,const std::string &report_id,
+      int64_t decided_unix_ms) {
+    (void)decided_unix_ms;
+    return ReportDecisionIdentified(robot_id,chain_id,token_id,"BLOCK",reason_code,false,false,detail,report_id);
+  }
+  // The same delivery with a third answer: TerminalUnconfirmed when the receiver refused this very report in
+  // a way no resend can change (a caller error). The default knows only confirmed / not confirmed.
+  virtual ReportOutcome ReportStopOutcome(const std::string &robot_id,const std::string &chain_id,
+      const std::string &token_id,const std::string &reason_code,const std::string &detail,
+      const std::string &report_id,int64_t decided_unix_ms) {
+    return ReportStop(robot_id,chain_id,token_id,reason_code,detail,report_id,decided_unix_ms)
       ? ReportOutcome::Confirmed : ReportOutcome::Retry;
   }
   // Lifecycle cancellation only: never cancels command or fatal-report RPCs.

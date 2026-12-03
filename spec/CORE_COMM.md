@@ -47,6 +47,8 @@ In the journal mirror and the export vocabulary the two record kinds are named `
 
 Ordinary observations retain event IDs in the existing decision journal but do not consume permanent per-operation tombstones. They may be repeated. `core_comm_record_confirmation=true` denotes the durable receipt record, not another authorization event.
 
+A stop record — the report of the decision that ended a held permit — is such an observation with one difference: its sender resends it under the same `report_id` until it is acknowledged. The robot agent answers a resend it already took (same id, same digest) with disposition `DUPLICATE` and does not queue it again; the same id with other content is refused (`CORE_REPORT_ID_REUSED`). The agent remembers the last 4096 ids in memory, not across a restart. The `decided_unix_ms` of a stop record is set by the gate at the decision, so a resend is dated at the stop.
+
 ## I — authorization request receipts
 
 Existing SubmitActionPlan, CancelPlan and GetPlanStatus carry optional operation fields. No new authorization RPC is introduced.

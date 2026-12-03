@@ -63,6 +63,14 @@ regions says "this candidate" only when a source build equals the tree's VERSION
       "who": "independent recipient (evaluator)",
       "note_en": "preview.46 evaluation on source-equivalent preview.45 ARM64 hardware runtime: 29 valid restarts, then separate 117-restart investigation; not preview.47 hardware acceptance",
       "note_ko": "preview.46 평가: 소스 동일 preview.45 ARM64 실물 런타임의 유효 재시작 29회 및 별도 117회 조사. preview.47 실물 수락 아님."
+    },
+    "publisher_026": {
+      "build": "0.2.6",
+      "date": "2026-12-02",
+      "who": "publisher (robot-management agent, before signing)",
+      "note_en": "the publisher's raised-wheel run with the images of the 0.2.6 ARM64 bundle before it was signed; the gate image was extended by the vendor driver layer as this guide describes; one judge run",
+      "note_ko": "서명 전 0.2.6 ARM64 꾸러미의 이미지로 발행자가 바퀴를 띄우고 실행한 것; 게이트 이미지에 이 안내서대로 벤더 드라이버 층을 더함; 판정 1회",
+      "validation_summary_en": "before signing, with the images of the 0.2.6 ARM64 bundle (gate image extended by the vendor driver layer): 1 m forward 0.997 m with no drive command after the step completed, a four-step plan whose steps ended at their durations (one at the 15 s step limit) with no step-duration refusal, judge 13/13 once, Issuer paused 12 s with a safe stop and 0 drive commands; a step that ends at token expiry and the report of a permit the gate's periodic check ends were not measured"
     }
   },
   "rows": [

@@ -460,8 +460,14 @@ static int CaseExpiryBoundary() {  // G-ENF-06
   CheckRow("G-ENF-06", "not_after+skew exactly: alive (strict >)", in, kNoPublish);
 
   in.now_ms = kNow + 501;
-  Expect e = Block("ERR_EXPIRED", false);
+  // The expiry a recheck finds is reported: an automatic stop leaves a record at the issuer.
+  Expect e = Block("ERR_EXPIRED", true);
   CheckRow("G-ENF-06", "not_after+skew+1: expired", in, e);
+  if (decide(in).detail != "expiry:held_permit_recheck") {
+    std::fprintf(stderr, "  FAIL [G-ENF-06] expiry found at a recheck names its path: detail=\"%s\"\n",
+                 decide(in).detail.c_str());
+    ++g_failures;
+  }
   return g_failures - before;
 }
 

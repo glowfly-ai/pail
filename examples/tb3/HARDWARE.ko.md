@@ -9,9 +9,9 @@
   준비되면 다른 터미널에서 `evaluation.py stop-tb3 --state /tmp/hw-state`로 정지합니다
   (각 명령 앞에 `python3`). 설정은 `/tmp/hw-state/runtime/config`에 있습니다.
 - 아래 명령은 `pail-core`의 쓰기 가능한 작업 사본에서 실행합니다. Issuer 소스는 필요 없습니다.
-- 운영 PC는 `pail/issuer-eval:0.2.4`, 로봇 agent는 공개
-  `pail/core-microduck:0.2.4`, 게이트 기준 이미지는
-  `pail/core-tb3-gate:0.2.4`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
+- 운영 PC는 `pail/issuer-eval:0.2.6`, 로봇 agent는 공개
+  `pail/core-microduck:0.2.6`, 게이트 기준 이미지는
+  `pail/core-tb3-gate:0.2.6`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
   잠금 이미지 ID를 확인하고 이 게이트 기준 이미지에 vendor 드라이버를 추가합니다.
 - Mac/Linux 호스트에서 공개 네이티브 도구를 빌드합니다(Go 1.27.2+와 의존성 캐시 또는
   인터넷이 필요합니다; 임시 패키지는 자동 제거됩니다):
@@ -66,9 +66,9 @@ English (canonical): [`HARDWARE.md`](HARDWARE.md)
 - 벤더 드라이버 이미지: 운영자 PC 에서 그 게이트 이미지 위에 빌드해 로봇에 싣는다:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.4 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.6 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.4 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.6 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `ros-humble-turtlebot3-bringup`
@@ -144,7 +144,7 @@ ssh <user>@<robot> 'mkdir -p pail-hw/control && echo "{\"seq\": 0, \"instruction
 echo raised > pail-hw/control/hardware_confirmed          # 운영자의 진술, 운영자가 쓴다
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.4 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.6 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # 첫 기동 전에 한 번: 게이트의 판 바닥값(production 프로파일, 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -186,7 +186,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT 줄: �
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.4 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.6 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -244,6 +244,9 @@ encoders (raised wheels)` 를 적는다. 시뮬레이션과 다른 점:
 - **정지는 침묵이 아니라 명령이다.** 플래너는 정지나 완료 뒤 0.5 s 동안 0 속도를 보낸다; 그냥
   조용해지는 플래너는 OpenCR 을 마지막 속도에 남겨 둔다. 정지 장면(S)은 로봇 쪽이 정지를 확인한 뒤
   드라이버가 본 구동 명령 수를 기록하고 0 을 요구한다.
+- **한 번의 지시로 갈 수 있는 최대 거리는 약 1.46 m 다.** 콘솔이 걸음마다 디스커버리와 정지를 위해
+  0.35 s 를 더하므로([TIMING.md](TIMING.md)), 0.1 m/s 로 15 s − 0.35 s 는 1.465 m 다. 소프트웨어
+  따라 하기의 최대 이동인 `forward 1.5 m` 는 여기서 거부된다; 1.46 m 이하로 지시하거나 나눠서 지시한다.
 - **첫 `ERR_ISSUER_UNREACHABLE` 또는 `NO_TOKEN` 한 줄**이 기동 뒤 맨 첫 계획에서 에이전트의 첫
   토큰 호출이 끝나는 동안 보일 수 있다; 다음 허가는 1초 안에 따라온다. 계획의 거부가 아니며 판정기는
   세지 않는다.
@@ -284,6 +287,7 @@ SROS2 Enforce, mTLS on, 이 꾸러미의 게이트 이미지 위에 `hardware/Do
 - **독립(0.2.0-preview.44 꾸러미)** — 최종 ARM64 꾸러미의 바퀴 공중 TB3: 전체 판정 3회, 재시작 10회, permit 단절·시계 스텝 검사; 재시작 1회 시간 초과; 빌드 0.2.0-preview.44, 2026-10-31.
 - **독립(0.2.0-preview.45 꾸러미)** — 최종 preview.45 ARM64 꾸러미의 바퀴 들림 실물: 전체 판정 3회, 재시작 10회, permit 12초와 원격 에이전트 종료. 시계 스텝은 이번 범위 제외.; 빌드 0.2.0-preview.45, 2026-10-31.
 - **독립(0.2.0-preview.45 꾸러미)** — preview.46 평가: 소스 동일 preview.45 ARM64 실물 런타임의 유효 재시작 29회 및 별도 117회 조사. preview.47 실물 수락 아님.; 빌드 0.2.0-preview.45, 2026-11-01.
+- **발행자(0.2.6 꾸러미)** — 서명 전 0.2.6 ARM64 꾸러미의 이미지로 발행자가 바퀴를 띄우고 실행한 것; 게이트 이미지에 이 안내서대로 벤더 드라이버 층을 더함; 판정 1회; 빌드 0.2.6, 2026-12-02.
 <!-- hw-measurements:end defs -->
 
 둘 다 인증이 아니다. 엔코더 거리는 바닥 주행·제동 거리가 아니고, 바퀴 띄운 판정은 바닥 주행이 아니다.
@@ -344,6 +348,9 @@ Issuer의 권한 취소가 아니다. 정상 stop/cancel로 옛 권한을 정리
   라이다·팔을 띄우거나 로봇 자체 비상정지를 대신하지 않는다.
 - 관리자의 기록된 실행은 관리자 자신이 프로비저닝한 로봇 설정과 네트워크에서 한 것이다; 당신의
   로봇에서 이 키트로 한 실행은 당신의 측정이지 관리자의 것이 아니다.
+- 실물 콘솔(`hardware/console_hw.py`)은 소프트웨어 데모의 기록 저장소 용량 밖에 있다
+  ([DEMO.ko.md](DEMO.ko.md#기록-저장소)). 로봇 쪽 기록의 사본을 `evidence/runtime/`에 한도 없이 쌓으며
+  `--recording-mode`나 용량 옵션이 없다; 긴 세션에서는 디스크를 살펴야 한다.
 
 ## Hardware feedback follow-up: observation clocks and diagnostics
 

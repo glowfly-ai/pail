@@ -160,6 +160,20 @@ int main() {
         "grace 는 발급자 왕복만 건너뛰지 시계 검사는 못 건너뛴다");
   }
   {
+    // The clock check comes before the E-STOP latch (decide(): "drift outranks every path, including the ESTOP").
+    // With the latch asserted and a sound clock the answer is ESTOP / ERR_SAFETY_UNSAFE; with the clock faulted
+    // as well the answer names the clock. Nothing is forwarded in either case. (API_SURFACES 4.2 states this.)
+    GateInputs in = BaseGrpc();
+    in.safety.estop_active = true;
+    const GateDecision latched = decide(in);
+    Row("DriftOutranksEstop", latched.state == "ESTOP" && latched.reason == "ERR_SAFETY_UNSAFE" && !latched.forward,
+        "control: latch asserted, sound clock -> ESTOP / ERR_SAFETY_UNSAFE");
+    in.clock_drift_ms = 501;
+    const GateDecision d = decide(in);
+    Row("DriftOutranksEstop", d.state == "BLOCK" && d.reason == "ERR_CLOCK_DRIFT" && !d.forward,
+        "latch asserted, clock faulted -> BLOCK / ERR_CLOCK_DRIFT");
+  }
+  {
     // 측정 헬퍼 자체의 끝-끝 동작: 방금 잡은 기준선의 드리프트는 작아야
     // 한다. (시계를 조작하지 않는 호스트에서의 정상성 확인 — 조작 실측은
     // 컨테이너 안 라이브 단계 C3-C6 의 몫.)

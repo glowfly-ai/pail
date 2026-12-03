@@ -20,13 +20,13 @@ NO_TOKEN	bundle_expired	BLOCK	ERR_BUNDLE_EXPIRED	test_trust_live	every command i
 NO_TOKEN	bundle_applied	NO_TOKEN	-	test_trust_live	the keys in force change; that alone permits nothing
 PERMIT	command	PERMIT	-	test_gate_two_doors	forwarded within the permit's envelope
 PERMIT	command_outside_envelope	BLOCK	ERR_CONSTRAINT	node:test_constraint_zero	the permit stays live; the command is refused
-PERMIT	token_expired	NO_TOKEN	ERR_EXPIRED	node:test_gate_deadman_seal	elapsed by the gate's monotonic clock, not the wall clock
+PERMIT	token_expired	NO_TOKEN	ERR_EXPIRED	test_step_clock	judged on the wall clock with the clock-skew allowance (now > not_after + clock_skew_ms); the recheck that finds it reports it once (detail expiry:held_permit_recheck); a step with a duration of its own ends without a completion
 PERMIT	token_consumed	NO_TOKEN	ERR_TOKEN_CONSUMED	test_step_clock	a single-use step ends with its token
-PERMIT	cancel	NO_TOKEN	ERR_NO_TOKEN	untested	the next command is refused; the in-flight command is not re-driven (rc12 cancel-inflight)
+PERMIT	cancel	NO_TOKEN	ERR_NO_TOKEN	test_gate_failclosed	the next command is refused; the in-flight command is not re-driven (rc12 cancel-inflight); the decision that ends the permit (the recheck, or a command that arrives first) reports it once with the held permit's ids and the cause in detail (stop:issuer_answered_no_token or stop:issuer_answered_revoked)
 PERMIT	safety_unsafe	ESTOP	ERR_SAFETY_UNSAFE	test_fatal_latch	stop, latch the chain
 PERMIT	issuer_unreachable	PERMIT	-	untested	a live permit outlives the link until its own deadline (observed on the real base)
-PERMIT	new_plan_accepted	NO_TOKEN	CHAIN_SUPERSEDED	untested	the previous plan's unspent window is not served (P7-H1, covered by test-supersede in the evaluation bundle)
-PERMIT	clock_jump	BLOCK	ERR_CLOCK_DRIFT	test_step_clock_injection	the step ends; nothing is forwarded after the clock returns
+PERMIT	new_plan_accepted	NO_TOKEN	CHAIN_SUPERSEDED	test_step_clock_injection	the previous plan's unspent window is not served (P7-H1, covered by test-supersede in the evaluation bundle); a recheck that sees the new plan's token ends the old permit with ERR_NO_TOKEN and reports it once under the old permit's ids (detail stop:token_replaced); a command that arrives first with the new plan's token is permitted under the new plan and nothing is reported as a stop (the issuer's CHAIN_SUPERSEDED is the record)
+PERMIT	clock_jump	BLOCK	ERR_CLOCK_DRIFT	test_step_clock_injection	the step ends; nothing is forwarded after the clock returns; the decision that stops the held permit (command, recheck or step timer, whichever finds the fault) reports it once under the held permit's ids
 PERMIT	deadman_silence	BLOCK	ERR_DEADMAN	node:test_gate_deadman_seal	no fresh permit statement within the window
 PERMIT	key_revoked	BLOCK	ERR_REVOKED	test_key_revocation	the signing key is withdrawn; the permit dies with it
 PERMIT	gate_restart	NO_TOKEN	-	test_session_snapshot	a restart holds no permit

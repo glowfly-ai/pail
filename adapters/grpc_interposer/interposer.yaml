@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+#
+# Treatment table of the gRPC interposer for a Viam robot (spec/SKILLS.md).
+# One row per gRPC method the requester may call; anything else is refused.
+#   judge    measured by proto reflection, handed to the gate, forwarded on PERMIT
+#   pass     forwarded as-is (read-only queries, the robot's own Stop)
+#   deny     refused without the gate (not measurable in GUARDRAILS.tsv units)
+#   session  answered here, never forwarded — the robot only knows PAIL's session (G-ADP-17)
+# Units: Viam's base API speaks mm/s and deg/s; the vocabulary is m/s and rad/s.
+#
+# A judged request is forwarded byte for byte, so everything it carries is accounted for:
+#   measures   the fields handed to the gate (as absolute values, in vocabulary units)
+#   component  the field that names the target component; it must be the base this interposer
+#              serves (--base), because the safe-state Stop goes to that base and to no other
+#   carry      fields forwarded without a measurement; no limit bounds them, the step's
+#              duration and the measured speed do
+# A request with any other field set — another velocity axis, a populated `extra`, a field this
+# build does not know — is refused as unmeasurable.
+version: 1
+methods:
+  # ---- base motion (viam.component.base.v1) --------------------------------------
+  /viam.component.base.v1.BaseService/SetVelocity:
+    treat: judge
+    skill: move
+    class: MOVE
+    component: name
+    measures:
+      sls.linear_mps: {field: linear.y, scale: 0.001}
+      sls.angular_rps: {field: angular.z, scale: 0.017453292519943295}
+  /viam.component.base.v1.BaseService/MoveStraight:
+    treat: judge
+    skill: move_straight
+    class: MOVE
+    complete: response
+    component: name
+    carry: [distance_mm]
+    measures:
+      sls.linear_mps: {field: mm_per_sec, scale: 0.001}
+  /viam.component.base.v1.BaseService/Spin:
+    treat: judge
+    skill: spin
+    class: MOVE
+    complete: response
+    component: name
+    carry: [angle_deg]
+    measures:
+      sls.angular_rps: {field: degs_per_sec, scale: 0.017453292519943295}
+  /viam.component.base.v1.BaseService/SetPower:
+    treat: deny          # -1..1 power, not a speed — the envelope cannot be measured
+  /viam.component.base.v1.BaseService/DoCommand:
+    treat: deny          # arbitrary command channel
+  /viam.component.base.v1.BaseService/Stop:
+    treat: pass          # the safe state itself; never refused
+  /viam.component.base.v1.BaseService/IsMoving:
+    treat: pass
+  /viam.component.base.v1.BaseService/GetProperties:
+    treat: pass
+  /viam.component.base.v1.BaseService/GetGeometries:
+    treat: pass
+  # ---- robot service (viam.robot.v1) ---------------------------------------------
+  /viam.robot.v1.RobotService/StartSession:
+    treat: session
+  /viam.robot.v1.RobotService/SendSessionHeartbeat:
+    treat: session
+  /viam.robot.v1.RobotService/ResourceNames:
+    treat: pass
+  /viam.robot.v1.RobotService/GetMachineStatus:
+    treat: pass
+  /viam.robot.v1.RobotService/GetVersion:
+    treat: pass
+  /viam.robot.v1.RobotService/StopAll:
+    treat: pass          # a stop is always allowed

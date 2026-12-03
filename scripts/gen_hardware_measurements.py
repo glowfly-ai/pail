@@ -63,7 +63,8 @@ def source_phrase(src, name, lang, current):
     build = src['build']
     # an `independent_<tag>` source is a further independent run (0.2.0-preview.41: `independent_p40`, the evaluator's
     # preview.40 run); it is phrased like `independent`, distinguished by its build
-    kind = 'independent' if name.startswith('independent') else name
+    # a `publisher_<tag>` source is a further publisher run (0.2.6: `publisher_026`, before signing)
+    kind = 'independent' if name.startswith('independent') else 'publisher' if name.startswith('publisher') else name
     if lang == 'en':
         who = {'publisher': 'publisher', 'independent': 'independent', 'software_demo': 'software demo'}[kind]
         inside = 'this candidate' if build == current else build + (' build' if kind != 'independent' else ' bundle')
@@ -110,10 +111,16 @@ def render(data, current):
         s = srcs[name]
         out['defs_en'] += '\n- **independent (' + s['build'] + ' bundle)** — ' + s['note_en'] + '; build ' + s['build'] + ', ' + s['date'] + '.'
         out['defs_ko'] += '\n- **' + VOCAB['independent'] + '(' + s['build'] + ' ' + VOCAB['bundle'] + ')** — ' + s['note_ko'] + '; ' + VOCAB['build'] + ' ' + s['build'] + ', ' + s['date'] + '.'
+    for name in sorted(k for k in srcs if k.startswith('publisher_')):
+        s = srcs[name]
+        out['defs_en'] += '\n- **publisher (' + s['build'] + ' bundle)** — ' + s['note_en'] + '; build ' + s['build'] + ', ' + s['date'] + '.'
+        out['defs_ko'] += '\n- **' + VOCAB['publisher'] + '(' + s['build'] + ' ' + VOCAB['bundle'] + ')** — ' + s['note_ko'] + '; ' + VOCAB['build'] + ' ' + s['build'] + ', ' + s['date'] + '.'
     out['validation_row'] = ('| Real TurtleBot3 | publisher run: ' + pub['build'] + ' build (' + pub['date'] + '); independent run: ' + ind['build'] + ' bundle (' + ind['date'] +
                              ', raised wheels: judge 13/13 ×3, scene 8 5/5, Issuer paused 12 s / 30 s across an E-STOP with 0 drive commands after `OK`, ±0.6 s clock steps with no resume, 1 m 0.998–1.000 m ×3, outage-mode precondition not met); '
                              + ''.join('independent run of ' + s['build'] + ': ' + s['validation_summary_en'] + '; ' for k, s in sorted(srcs.items()) if k.startswith('independent_') and s.get('validation_summary_en'))
-                             + ('this candidate was ' + ('run' if current in [s['build'] for s in srcs.values()] else 'not run') + ' on the hardware; ') +
+                             + ''.join('publisher run of ' + s['build'] + ': ' + s['validation_summary_en'] + '; ' for k, s in sorted(srcs.items()) if k.startswith('publisher_') and s.get('validation_summary_en'))
+                             + ('at sealing, this release was run on the hardware with its ARM64 images (the publisher run of ' + current + ' above); earlier post-seal results are below; '
+                                if current in [s['build'] for s in srcs.values()] else 'at sealing, this candidate was not run on the hardware; see the post-seal results below; ') +
                              '`examples/tb3/HARDWARE.md` §8 names the build per cell (generated from `measurements/hardware_tb3.md`) |')
     return out
 

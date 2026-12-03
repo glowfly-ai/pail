@@ -342,6 +342,17 @@ func (p *tokenProxy) reportCoreDecision(ctx context.Context, req *tp.ReportDecis
 	if p.f.core == nil {
 		return nil, errors.New("CORE_REPORT_CONTRACT_UNAVAILABLE")
 	}
+	if !req.Fatal && !req.StepComplete {
+		// A resend of a report already queued (same id, same bytes) is answered as a duplicate and
+		// not queued again; the lease reaction below has run for it once. The same id with other
+		// content is a caller error.
+		if known, same := p.seen.check(req.ReportId, h); known {
+			if !same {
+				return nil, errors.New("CORE_REPORT_ID_REUSED")
+			}
+			return &tp.ReportDecisionResponse{Accepted: true, Receipt: &tp.ReportReceipt{ContractVersion: 1, ReportId: req.ReportId, ReportDigest: h, RobotId: req.RobotId, ReceiverInstanceId: p.f.core.instance, Storage: tp.StorageLevel_LOCAL_BUFFERED, Effect: tp.EffectStatus_NOT_APPLICABLE, EffectScope: tp.EffectScope_SCOPE_NONE, Disposition: tp.ReceiptDisposition_DUPLICATE}}, nil
+		}
+	}
 	req = proto.Clone(req).(*tp.ReportDecisionRequest)
 	p.f.stamp(req)
 	if !req.Fatal && !req.StepComplete {

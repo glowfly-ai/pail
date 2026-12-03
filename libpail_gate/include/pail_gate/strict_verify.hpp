@@ -148,10 +148,11 @@ struct VerifiedTokenInfo {
 // D §3.1 (C-B5): 0 is not a value the issuer ever legitimately mints for these
 // fields — proto3 omits defaults on the wire, so a deleted field arrives as 0,
 // and the old `> 0.0` gate guards read exactly that as "unlimited". Speeds and
-// expiry at 0 are refused; max_duration_sec 0 stays a legitimate value (a
-// twist-less step has no duration) and is deliberately not an argument here —
-// its enforcement lives on the command path (gate_core step_overrun), not in
-// verification. Pure and std-only so the L1 tier can table-test it.
+// expiry at 0 are refused; max_duration_sec 0 is still accepted by verification
+// (an older issuer or a static provider can mint it; the current issuer refuses a
+// plan step without a duration) and is deliberately not an argument here — such a
+// step has no deadline, the session never completes it by timer and ends it at the
+// token's expiry (gate_session OnStepTimer). Pure and std-only so the L1 tier can table-test it.
 // Returns nullptr when well-formed, else the ERR_* reason to refuse with.
 inline const char *ConstraintZeroReason(bool has_constraints,
                                         double max_linear_speed_mps,

@@ -38,6 +38,7 @@
 #include "pail_deploy_guard/config_seal.hpp"
 #include "pail_deploy_guard/robotops_status.hpp"
 #include "pail_pep_gate/fatal_report_worker.hpp"
+#include "pail_pep_gate/stop_report_worker.hpp"
 #include "rmw/rmw.h"
 #include "pail_deploy_guard/thresholds.hpp"
 #if defined(PAIL_ENABLE_GRPC) && (PAIL_ENABLE_GRPC == 1)
@@ -126,6 +127,7 @@ public:
     if(attest_timer_)attest_timer_->cancel();
     if(attest_worker_)attest_worker_->Stop();
     if (fatal_worker_) fatal_worker_->Stop();
+    if (stop_worker_) stop_worker_->Stop();
   }
 
   PepGateNode() : Node("pep_gate_node") {
@@ -647,6 +649,41 @@ public:
       };
       fatal_worker_ = std::make_unique<pail_pep_gate::FatalReportWorker>(*token_provider_, std::move(hooks));
     }
+    // Stop record: the report of the decision that ended a held permit leaves through its own worker —
+    // off this thread, resent under one identity until the robot agent acknowledges it, from a
+    // queue of 64. A confirmation that needed more than one attempt, a report still unconfirmed at
+    // every 30th attempt, one the agent refused as malformed, one pushed out of the full queue and
+    // one still queued at shutdown are each logged.
+    {
+      pail_pep_gate::StopReportWorker::Hooks hooks;
+      hooks.on_confirmed = [this](const pail_pep_gate::StopReport &r, int attempts) {
+        if (attempts > 1) {
+          RCLCPP_WARN(get_logger(), "stop report confirmed after %d attempts (%s %s chain=%s token=%s)",
+                      attempts, r.reason_code.c_str(), r.detail.c_str(), r.chain_id.c_str(), r.token_id.c_str());
+        }
+      };
+      hooks.on_dropped = [this](const pail_pep_gate::StopReport &r, int attempts) {
+        RCLCPP_ERROR(get_logger(),
+                     "stop report DROPPED from the full queue, never confirmed (%s %s chain=%s token=%s, %d attempt(s)) — the issuer's record may lack this stop",
+                     r.reason_code.c_str(), r.detail.c_str(), r.chain_id.c_str(), r.token_id.c_str(), attempts);
+      };
+      hooks.on_abandoned = [this](const pail_pep_gate::StopReport &r, int attempts) {
+        RCLCPP_ERROR(get_logger(),
+                     "stop report ABANDONED at shutdown, never confirmed (%s %s chain=%s token=%s, %d attempt(s)) — the issuer's record may lack this stop",
+                     r.reason_code.c_str(), r.detail.c_str(), r.chain_id.c_str(), r.token_id.c_str(), attempts);
+      };
+      hooks.on_unconfirmed = [this](const pail_pep_gate::StopReport &r, int attempts) {
+        RCLCPP_WARN(get_logger(),
+                    "stop report still unconfirmed after %d attempts (%s %s chain=%s token=%s) — resending; the issuer's record lacks this stop until the robot agent answers",
+                    attempts, r.reason_code.c_str(), r.detail.c_str(), r.chain_id.c_str(), r.token_id.c_str());
+      };
+      hooks.on_rejected = [this](const pail_pep_gate::StopReport &r, int attempts) {
+        RCLCPP_ERROR(get_logger(),
+                     "stop report REFUSED by the robot agent as malformed, given up (%s %s chain=%s token=%s, %d attempt(s)) — the issuer's record may lack this stop",
+                     r.reason_code.c_str(), r.detail.c_str(), r.chain_id.c_str(), r.token_id.c_str(), attempts);
+      };
+      stop_worker_ = std::make_unique<pail_pep_gate::StopReportWorker>(*token_provider_, std::move(hooks));
+    }
     // SEC-H02: look for a placed bundle four times a second. The look itself is a stat of
     // one file; the file is read only when its identity changed.
     trust_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() { on_trust_timer(); });
@@ -1093,6 +1130,8 @@ private:
   //                under PAIL_FATAL_REPORT_DEADLINE_MS and retried until confirmed.
   //   non-fatal  → one synchronous call as before; a step-complete report the issuer did
   //                not confirm is logged (the agent lease reconciles it, AV2 §3.3).
+  // The one exception is a stop record (the decision that ended a held permit): it goes through
+  // report_stop() to the stop worker (queued, resent), never through here.
   void report_decision(const std::string &chain_id, const std::string &token_id,
                        const std::string &decision, const std::string &reason,
                        bool step_complete, bool fatal, const std::string &detail) {
@@ -1114,6 +1153,21 @@ private:
       RCLCPP_WARN(get_logger(), "step-complete report for token %s not confirmed by the issuer — the agent lease reconciles it",
                   token_id.c_str());
     }
+  }
+
+  // Stop record: the report of a stop of the held permit that a recheck — or the step timer, on a
+  // clock fault — decided. It never leaves on this thread: the stop worker sends it, and resends
+  // it under the same identity and with the decision time taken here until it is acknowledged.
+  void report_stop(const std::string &chain_id, const std::string &token_id,
+                   const std::string &reason, const std::string &detail) {
+    pail_pep_gate::StopReport r;
+    r.robot_id = robot_id_;
+    r.chain_id = chain_id;
+    r.token_id = token_id;
+    r.reason_code = reason;
+    r.detail = detail;
+    r.decided_unix_ms = now_unix_ms();
+    stop_worker_->Enqueue(std::move(r));
   }
 
   void publish_gate(const std::string &state, const std::string &reason,
@@ -1189,6 +1243,11 @@ private:
       // be visible on the ROS verdict topic; never report false completion.
       if (!o.decision.state.empty()) {
         publish_gate(o.decision.state, o.decision.reason, "", "", o.decision.detail);
+        // Stop record: the timer call that stops a held permit on a clock fault reports it once
+        // (the session sets `report` on that call only). Published first, reported after.
+        if (o.decision.report) {
+          report_stop(o.report_chain_id, o.report_token_id, o.decision.reason, o.decision.detail);
+        }
       }
       return;
     }
@@ -1824,7 +1883,8 @@ public:
     // "non-PERMIT stops the heartbeat" fold, permit_enter, begin_step — is made by the
     // session (ApplyDecision restates the monolith's apply line for line), and the identity
     // the report should carry ([OR3/X12②]: verified ids on a verified command path, the
-    // envelope's otherwise) comes back on the outcome. What stays here is the I/O.
+    // envelope's otherwise; the held permit's ids for a stop record) comes back
+    // on the outcome. What stays here is the I/O.
     const auto o = session_->ApplyDecision(d, in);
 
     if (d.hold_permit) {
@@ -1846,9 +1906,16 @@ public:
                    granting ? o.report_chain_id : std::string(),
                    granting ? o.report_token_id : std::string(), d.detail);
     }
-    if (d.report) {
-      report_decision(o.report_chain_id, o.report_token_id,
-                      d.state, d.reason, d.step_complete, d.fatal, d.detail);
+    if (o.decision.report) {
+      // Stop record: the one non-fatal report that ends the held permit under its own ids — decided
+      // by a recheck or by a command whose lookup gave no token — goes to the stop worker (queued,
+      // resent). Every other report takes the path it always took.
+      if (o.stop_record && !d.fatal) {
+        report_stop(o.report_chain_id, o.report_token_id, d.reason, o.decision.detail);
+      } else {
+        report_decision(o.report_chain_id, o.report_token_id,
+                        d.state, d.reason, d.step_complete, d.fatal, o.decision.detail);
+      }
     }
 
     if (d.reason == "ERR_WORLD_CHANGED") {
@@ -1893,7 +1960,25 @@ public:
 
 private:
   void on_cmd_vel(const geometry_msgs::msg::Twist::SharedPtr msg) {
-    const auto in = build_inputs(pail_pep_gate::GatePath::Command, msg.get());
+    auto in = build_inputs(pail_pep_gate::GatePath::Command, msg.get());
+    // GC-TIME-1: ordinary due completion is not a constraint violation. A command that arrives
+    // after the step's deadline and before the 50 ms step timer's next turn would otherwise be
+    // judged as a step-duration overrun (decide step 1.5) and reported to the issuer as one, and
+    // the timer would complete the same step a moment later. Service the completion first, against
+    // a clock sample no earlier than 'in' (the token lookup inside build_inputs can cross the
+    // deadline) — the order on_permit_recheck and the ABI tick already keep.
+    if (in.step_active) {
+      on_step_timer();
+      if (!session_->step_active() || (in.hold.active && !session_->permit_active())) {
+        // The timer call changed what 'in' describes. Either the step has ended (completed, or its
+        // token expired) and this command is not forwarded under it; or the timer found a clock
+        // fault, stopped the held permit and reported that stop — a decision on the old snapshot
+        // would report the same stop a second time (the recheck returns at this point for the
+        // same reason). Judge this command afresh, on what is held now.
+        in = build_inputs(pail_pep_gate::GatePath::Command, msg.get());
+      }
+    }
+    // decide step 1.5 stays as the independent guard: a step the timer could not end still blocks.
     const auto d = pail_pep_gate::decide(in);
     apply(d, msg.get(), in);
   }
@@ -1919,6 +2004,9 @@ private:
   // P15-H1: fatal reports leave through this worker (declared after the provider and
   // the session so it is destroyed — joined — before either of them).
   std::unique_ptr<pail_pep_gate::FatalReportWorker> fatal_worker_;
+  // Stop record: stop records leave through this worker (declared after the
+  // provider for the same reason as the fatal worker: joined before the provider is destroyed).
+  std::unique_ptr<pail_pep_gate::StopReportWorker> stop_worker_;
   pail_pep_gate::Keyring keyring_;
 
   // SD4: what the trust path actually resolved to, and the seal it produced.

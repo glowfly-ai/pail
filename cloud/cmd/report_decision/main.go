@@ -3,7 +3,7 @@
 
 // report_decision: test CLI that sends a TokenService.ReportDecision, e.g. to
 // simulate the PEP reporting a forged token (M9 §9: BLOCK/ERR_BAD_TOKEN must
-// trip the issuer into SAFE_STOP).
+// put the reporting robot under SAFE_STOP at the issuer).
 package main
 
 import (

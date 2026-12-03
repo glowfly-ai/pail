@@ -31,8 +31,8 @@ def install():
     planner.chmod(0o644)
     os.chown(planner, 12345, 10002)
     sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'common'))
-    from raw_retention import initialize as prepare_raw
-    prepare_raw(rt,{r:{'uid':12345 if r=='planner' else 10001,'gid':10002 if r=='planner' else 10001} for r in ('planner','observer','evidence','ledger')})
+    from raw_retention import initialize as prepare_raw, recording_options, active_path
+    prepare_raw(rt,{r:{'uid':12345 if r=='planner' else 10001,'gid':10002 if r=='planner' else 10001} for r in ('planner','observer','evidence','ledger')},**recording_options(rt))
     ledger = STATE / 'evidence/ledger'
     ledger.mkdir(exist_ok=True)
     ledger.chmod(0o755)
@@ -46,10 +46,12 @@ def probe(uid, gid, code):
 
 def main():
     install()
+    from raw_retention import active_path
+    rt=STATE/'evidence/runtime'
     checks = {
-        'planner_appends_own_record': probe(12345, 10002, "open('/state/evidence/runtime/demo-planner.jsonl','a').write('')"),
+        'planner_appends_own_record': probe(12345, 10002, "open(%r,'a').write('')" % str(active_path(rt,'planner'))),
         'planner_cannot_list_raw_dir': probe(12345, 10002, "import errno\ntry:\n os.listdir('/run/duck/raw');raise SystemExit('raw dir readable')\nexcept PermissionError:\n pass"),
-        'observer_creates_shared_record': probe(10001, 10001, "open('/state/evidence/runtime/demo-observer.jsonl','a').write('')"),
+        'observer_creates_shared_record': probe(10001, 10001, "open(%r,'a').write('')" % str(active_path(rt,'observer'))),
     }
     ok = all(c['ok'] for c in checks.values())
     out = {'passed': ok, 'checks': checks, 'note': 'shared observation files 0644 in a 0755 directory; private keys untouched'}

@@ -6,6 +6,7 @@ Only the worker touches indexing state. Work notifications are coalesced, not
 an unbounded queue of events. Raw files and contiguous committed cursors own
 recovery; losing an in-memory notification does not claim persistence.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import tempfile
 import threading
 import time
+from raw_retention import active_path, policy as raw_policy, stream_manifest
 import uuid
 
 from eventlog import BoundedJSONLines, EventLogError, READ_CHUNK_BYTES, _json
@@ -49,6 +51,9 @@ class LiveOrigins:
 class IndexSource:
     def __init__(self,path,role,history,barrier=None,expected_identity=None,alias=None,archive=None):
         self.path=path;self.role=role;self.stream=open_raw_read(path,archive)
+        if archive or path.parent.parent.name=='streams':
+            try:fcntl.flock(self.stream.fileno(),fcntl.LOCK_SH|fcntl.LOCK_NB)
+            except BaseException:self.stream.close();raise
         self.hash_offset=0;self.hasher=hashlib.sha256();self.verified_stamp=None;self.hash_stamp=None
         try:
             st=os.fstat(self.stream.fileno());self.identity=(st.st_dev,st.st_ino);self.last_size=st.st_size
@@ -85,10 +90,13 @@ class HistoryPipeline:
     def __init__(self,path,directory,roles,clock_id,history_factory,public_actor,barriers=None):
         if os.environ.get('PAIL_CONSOLE_HISTORY_CAP_BYTES') is not None:
             self.CAP_BYTES=cap_bytes_from_env(os.environ)   # a measurement run; the class default stays 512 MiB
+        declared=raw_policy(directory)
+        self.continuous=bool(declared and declared['schema_version']==2)
+        if declared and declared.get('history_bytes'):self.CAP_BYTES=min(self.CAP_BYTES,declared['history_bytes'])
         self.path=path;self.directory=directory;self.roles=tuple(roles);self.clock_id=clock_id
         self.factory=history_factory;self.public_actor=public_actor;self.barriers=barriers or {}
         self._lock=threading.RLock();self._page_lock=threading.Lock()
-        self._db=None;self._sources={};self._stop=threading.Event();self._wake=threading.Event()
+        self._retained_paths=[];self._processed_archives={};self._db=None;self._sources={};self._stop=threading.Event();self._wake=threading.Event()
         self._settled=threading.Event();self._state='STARTING';self._error=None;self._error_since=None
         self._revision=0;self._bytes=None;self._complete=False;self._last_success=None
         self._last_error=None;self._gaps={};self._coverage_loaded=False
@@ -131,7 +139,7 @@ class HistoryPipeline:
                         warning=bool(self._bytes is not None and self._bytes>=self.CAP_BYTES*.8),
                         history_complete=self._complete,last_success=self._last_success,last_error=self._last_error,
                         gaps={k:dict(v) for k,v in self._gaps.items()},
-                        raw_retention=dict(self._raw_state),
+                        raw_retention=dict(self._raw_state),pruned_events=getattr(self._db,'pruned',0),recording_mode='continuous' if self.continuous else 'preserve',
                         coverage='GAP_RECORDED' if self._gaps else ('COMPLETE_AT_LAST_SCAN' if self._complete else 'PARTIAL_OR_UNKNOWN'))
     def notify(self,invalidate=True):
         if invalidate:
@@ -184,6 +192,21 @@ class HistoryPipeline:
         with self._lock:self._gaps=gaps;self._complete=False;self._revision+=1
 
     def _archive_entries(self):
+        p=raw_policy(self.directory)
+        if p and p['schema_version']==2:
+            entries=[];deleted=0;self._retained_paths=[]
+            for role in self.roles:
+                directory=active_path(self.directory,role).parent;m=stream_manifest(directory)
+                deleted+=m.get('deleted_files',0);self._retained_paths.append(active_path(self.directory,role))
+                self._retained_paths += [directory/'archive'/a['name'] for a in m['archives']]
+                for a in m['archives']:
+                    if a['name'] not in self._processed_archives:
+                        entries.append(('archive:'+role+':'+a['name'],role,directory/'archive'/a['name'],dict(a,role=role)))
+            with self._lock:self._raw_state=dict(state='ROLLING',automatic_delete=True,deleted_files=deleted,pending=False)
+            # Keep completion cache bounded to still-retained generations.
+            current={a['name'] for role in self.roles for a in stream_manifest(active_path(self.directory,role).parent)['archives']}
+            self._processed_archives={k:v for k,v in self._processed_archives.items() if k in current}
+            return entries
         path=self.directory/'raw-manifest.json'
         try:
             with open_raw_read(path) as f:raw=f.read(262145)
@@ -221,19 +244,22 @@ class HistoryPipeline:
     def _scan(self):
         self._load_coverage()
         archives=self._archive_entries()
+        if self.continuous and self._size()>=int(self.CAP_BYTES*.8):
+            if self._db is None:self._db=self.factory(self.path)
+            with self._page_lock:self._db.compact(self._retained_paths)
         if self._size()>=int(self.CAP_BYTES*.9):
             raise EventLogError('HISTORY_BUDGET_EXCEEDED',503)
         if self._db is None:
             db=self.factory(self.path)
             with self._lock:self._db=db
-        complete=not self._raw_state.get('pending',False);more=False
-        entries=archives+[(role,role,self.directory/('demo-'+role+'.jsonl'),None) for role in self.roles]
+        complete=not self._raw_state.get('pending',False) and not self._raw_state.get('deleted_files',0) and not getattr(self._db,'pruned',0);more=False
+        entries=archives+[(role,role,active_path(self.directory,role),None) for role in self.roles]
         for key,role,path,archive in entries:
             if self._stop.is_set():return False
             try:st=path.stat()
             except FileNotFoundError:
                 complete=False
-                if archive:raise EventLogError('HISTORY_ARCHIVE_UNAVAILABLE',503)
+                if archive and not self.continuous:raise EventLogError('HISTORY_ARCHIVE_UNAVAILABLE',503)
                 continue
             src=self._sources.get(key)
             rotating=bool(src and (st.st_dev,st.st_ino)!=src.identity)
@@ -254,11 +280,11 @@ class HistoryPipeline:
                 known=self.barriers.get(role)
                 barrier=known[1] if known and known[0]==(st.st_dev,st.st_ino) else 0
                 src=self._sources[key]=IndexSource(path,role,self._db,barrier,known[0] if known else None,
-                    alias=self.directory/('demo-'+role+'.jsonl') if archive else None,archive=archive)
+                    alias=active_path(self.directory,role) if archive else None,archive=archive)
             elif st.st_size!=src.last_size and not rotating:
                 self._db.file_identity(path,st);src.last_size=st.st_size
             if archive:
-                self._db.archive_identity(path,os.fstat(src.stream.fileno()),self.directory/('demo-'+role+'.jsonl'),archive.get('sha256'),archive['bytes'])
+                self._db.archive_identity(path,os.fstat(src.stream.fileno()),active_path(self.directory,role),archive.get('sha256'),archive['bytes'])
                 if not self._verify_archive(src,archive):
                     complete=False
                     if archive.get('sha256'):more=True
@@ -268,6 +294,8 @@ class HistoryPipeline:
             data=src.stream.read(count)
             if not data:
                 if src.committed<st.st_size:complete=False
+                if archive and self.continuous and src.committed>=st.st_size:
+                    self._processed_archives[archive['name']]=True;src.close();self._sources.pop(key,None)
                 continue
             rows,faults=src.decoder.feed(data);events=[]
             if src.barrier and src.decoder.offset==src.barrier:
@@ -288,6 +316,8 @@ class HistoryPipeline:
             src.committed=src.decoder.line_start
             if src.committed<st.st_size:complete=False
             if src.decoder.offset<st.st_size:more=True
+            if archive and self.continuous and src.committed>=st.st_size:
+                self._processed_archives[archive['name']]=True;src.close();self._sources.pop(key,None)
         with self._lock:self._complete=complete and not self._gaps;self._last_success=time.time()
         self._db.complete=self._complete
         return not more
@@ -320,13 +350,15 @@ class HistoryPipeline:
         # The UI history endpoint may briefly wait for a small local index;
         # the live poller never does. Large backfill remains explicit/partial.
         self.wait_idle(.2)
-        with self._page_lock:
+        if not self._page_lock.acquire(timeout=.2):raise EventLogError('HISTORY_MAINTENANCE_BUSY',503)
+        try:
             if self._stop.is_set():raise EventLogError('HISTORY_CLOSED',503)
             if self._db is None:
                 reader=getattr(self.factory,'read_only_page',None)
                 if reader is None:raise EventLogError(self.error or 'HISTORY_UNAVAILABLE',503)
                 result=reader(self.path,cursor,limit)
             else:result=self._db.page(cursor,limit)
+        finally:self._page_lock.release()
         result['history_health']=self.snapshot();result['history_complete']=self.complete
         return result
     def close(self):

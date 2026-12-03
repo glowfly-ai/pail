@@ -32,6 +32,7 @@ from pathlib import Path
 
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from geometry_msgs.msg import Twist
 from pail_msgs.msg import Evidence, GateState, SafetyState
 
@@ -41,7 +42,7 @@ A = P.parse_args()
 OUT = Path('/evidence/runtime') / ('demo-' + A.role + '.jsonl')
 CONTROL = Path('/control/demo.json')
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from raw_retention import ObservationWriter,RotationManager
+from raw_retention import AsyncObservationWriter as ObservationWriter,RotationManager
 RAW_WRITER=ObservationWriter(OUT)
 RAW_MANAGER=RotationManager(OUT.parent).start() if A.role=='base' else None
 if RAW_MANAGER is not None:
@@ -86,7 +87,8 @@ def read_control():
 
 class Actor(Node):
     def __init__(self):
-        super().__init__('tb3_reference_' + A.role, start_parameter_services=False)
+        super().__init__('tb3_reference_' + A.role, start_parameter_services=False,
+                         parameter_overrides=[Parameter('start_type_description_service', Parameter.Type.BOOL, False)])
         self.ctl = {'seq': -1, 'mode': 'idle'}
         self.unreadable = False
         if A.role == 'planner':

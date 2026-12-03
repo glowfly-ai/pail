@@ -25,10 +25,12 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent / 'common'))
+from raw_retention import active_path, add_recording_arguments, configure_recording, default_state
 from console_feed import ConsoleFeed, RuntimeTail, handle_observation, FutureObservations, current_observation, record_observed_move
 from eventlog import EventLogError
 from diagnostics import ClockWatch
 from build_runtime import BuildRequired, select_prepared
+from recording_runs import RecordingRuns, applied_mode, recording_post
 from resource_budget import BoundedServer
 from compose_failure import failed_step  # P24-L1: a failed compose step names the daemon's condition on the DEMO_REFUSED line
 from run_names import project_name, release_id  # preview.40 review item 01: pail-<kind>-<release>-<run>
@@ -271,7 +273,7 @@ class Stack:
         self.run(self.compose + ['up', '-d', 'demo-observer', 'demo-evidence', 'demo-ledger', 'demo-planner'], 'up-actors')
         end = time.time() + 60
         while time.time() < end:
-            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(self.logs / 'runtime' / ('demo-%s.jsonl' % role))) for role in ROLES):
+            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(active_path(self.logs/'runtime',role))) for role in ROLES):
                 return
             time.sleep(.5)
         raise RuntimeError('demo actors did not report ready; see docker compose logs demo-*')
@@ -299,7 +301,7 @@ class Stack:
             raise RuntimeError('robot side did not come back')
         end = time.time() + 60
         while time.time() < end:
-            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(self.logs / 'runtime' / ('demo-%s.jsonl' % role))) for role in ROLES):
+            if all(any(r.get('event') == 'ready' and r.get('t', 0) >= since for r in read_rows(active_path(self.logs/'runtime',role))) for role in ROLES):
                 return
             time.sleep(.5)
         raise RuntimeError('demo actors did not report ready after the restart; see docker compose logs demo-*')
@@ -314,12 +316,12 @@ class Stack:
             self.run(self.compose + ['start', 'agent'], 'fault-agent')
         return {'ok': True, 'service': service, 'action': action}
 
-    def down(self):
+    def down(self, checked=False):
         """Collect the service logs, then stop (not down): the run's containers and network stay (stopped) so that
         `evaluation.py cleanup` removes exactly what this run recorded (README §4/§7, review 22-1); an orphan of the
         project is removed by cleanup as well (it selects by the project label)."""
         self.run(self.compose + ['logs', '--no-color'], 'services', check=False)
-        self.run(self.compose + ['stop'], 'down', check=False)
+        self.run(self.compose + ['stop'], 'down', check=checked)
 
 
 def read_rows(path, offset=0):
@@ -680,6 +682,11 @@ def handler_for(console):
             path = urllib.parse.urlsplit(self.path).path
             if path in ('/', '/index.html'):
                 return self.send(200, page, 'text/html; charset=utf-8')
+            runs = getattr(self.server, 'recordings', None)
+            if path == '/api/recording' and runs:
+                return self.send(*runs.snapshot())
+            if runs and (not runs.current or self.__class__ is not self.server.RequestHandlerClass):
+                return self.send(503, {'error': 'Recorder restarting or unavailable'})
             if path == '/api/state':
                 return self.send(200, console.state())
             if handle_observation(self, console.events, console.runtime.history):
@@ -689,6 +696,21 @@ def handler_for(console):
         def do_POST(self):
             if self.headers.get('Origin') not in (None, 'http://127.0.0.1:%d' % self.server.server_address[1], 'http://localhost:%d' % self.server.server_address[1]):
                 return self.send(403, {'error': 'cross-origin request refused'})
+            runs = getattr(self.server, 'recordings', None)
+            if self.path == '/api/recording' and runs:
+                return recording_post(self, runs)
+            if not runs:
+                return self.control_post()
+            if not runs.enter_control():
+                return self.send(409, {'error': 'Recorder or control busy'})
+            try:
+                if not runs.current or self.__class__ is not self.server.RequestHandlerClass:
+                    return self.send(503, {'error': 'Recorder unavailable'})
+                return self.control_post()
+            finally:
+                runs.leave_control()
+
+        def control_post(self):
             n = int(self.headers.get('Content-Length') or 0)
             try:
                 req = json.loads(self.rfile.read(n) or b'{}')
@@ -789,6 +811,7 @@ def main():
     ap.add_argument('--confirm-stopped', action='store_true', help='explicit legacy fleet adoption acknowledgement')
     ap.add_argument('--fleet', type=Path, help='strict software fleet YAML; requires a prepared image and new state')
     ap.add_argument('--state', type=Path)
+    add_recording_arguments(ap)
     ap.add_argument('--robot-id', help='explicit single-robot identity; mutually exclusive with --fleet')
     ap.add_argument('--port', type=int, default=8767)
     ap.add_argument('--dashboard-port', type=int, default=18092)
@@ -889,7 +912,7 @@ def main():
                       hold=('dashboard',))
     if held is None:
         return 2
-    state = (a.state or Path(tempfile.mkdtemp(prefix='pail-duck-demo-'))).resolve()
+    state = (a.state or default_state('microduck')).resolve()
     if state == ROOT or ROOT in state.parents:
         raise SystemExit('state must be outside the source tree')
     if state.exists() and any(state.iterdir()):
@@ -897,24 +920,48 @@ def main():
     state.mkdir(parents=True, exist_ok=True)
     state.chmod(0o755)
     release = release_id(ROOT)
-    project = project_name('duck-demo', release)   # the release and a per-run value are readable from `docker ps`
-    stack = Stack(state, a.image, project, issuer_image=preview.require_issuer())
-    dashboard = None if a.no_dashboard else Dashboard(state, a.dashboard_port, a.dashboard_binary, build=False,
-                                                      holder=held.get('dashboard'))
-    print('STATE=' + str(state), flush=True)
-
     def stop_on_term(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop_on_term)
-    trust_cache = None
-    started = False
-    try:
-        srv = Server(('127.0.0.1', a.port), None)  # bind first: a busy console port fails before any build or provisioning
+    stack = console = trust_cache = dashboard = None
+    attempted_up = False
+    srv = Server(('127.0.0.1', a.port), None)
+
+    def stop_run():
+        nonlocal stack, console, trust_cache, dashboard, attempted_up
+        if console is not None:
+            with console.events.lock:
+                for sub in tuple(console.events.subscribers):
+                    console.events.unsubscribe(sub)
+            console.close()
+            if console.worker.is_alive():
+                raise RuntimeError('Previous console did not stop')
+            console = None
+        if trust_cache is not None:
+            trust_cache.close()
+            trust_cache = None
+        if dashboard is not None:
+            dashboard.stop()
+            dashboard = None
+        if attempted_up:
+            stack.down(checked=True)
+            attempted_up = False
+
+    def start_run(state, mode):
+        nonlocal stack, console, trust_cache, dashboard, attempted_up
+        a.recording_mode = mode
+        project = project_name('duck-demo', release)
+        state.chmod(0o755)
+        stack = Stack(state, a.image, project, issuer_image=preview.require_issuer())
+        dashboard = None if a.no_dashboard else Dashboard(state, a.dashboard_port, a.dashboard_binary, build=False,
+                                                          holder=held.pop('dashboard', None))
+        configure_recording(state,a)
+        print('STATE=' + str(state), flush=True)
         stack.setup(build=False)
         if dashboard:
             dashboard.prepare(state / 'evidence/dashboard-build.log')
+        attempted_up = True
         stack.up()
-        started = True
         if dashboard:
             dashboard.start(state / 'evidence/dashboard.log')
             print('DASHBOARD=' + dashboard.url + ' (ledger mirror of this run; no live decision feed on this robot class)', flush=True)
@@ -927,21 +974,36 @@ def main():
             from trust_observation import launcher_observation
             console.events.attach_trust(lambda: launcher_observation('unsigned-dev'))
 
-        srv.RequestHandlerClass = handler_for(console)
         (state / 'evidence' / 'console.json').write_text(json.dumps({'url': 'http://127.0.0.1:%d/' % a.port, 'project': project, 'release': release, 'image': stack.image, 'dashboard': dashboard.url if dashboard else None}))
         print('CONSOLE=http://127.0.0.1:%d/' % a.port, flush=True)
         console.emit('ready', limits=LIMITS, dashboard=dashboard.url if dashboard else None)
+        actual = applied_mode(state)
+        if actual != mode:
+            raise RuntimeError('Recorder policy did not match requested mode')
+        srv.RequestHandlerClass = handler_for(console)
+        return actual
+
+    def restart(state, mode):
+        try:
+            return start_run(state, mode)
+        except Exception:
+            stop_run()
+            raise
+
+    try:
+        actual = start_run(state, a.recording_mode)
+        srv.recordings = RecordingRuns(state, actual, stop_run, restart)
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if trust_cache is not None:trust_cache.close()
-        if dashboard:
-            dashboard.stop()
-        if started or (state / 'evidence' / 'up.log').exists():
-            try:print('Stopping the stack…', flush=True)
-            except BrokenPipeError:pass
-            stack.down()
+        srv.server_close()
+        if hasattr(srv, 'recordings'):
+            with srv.recordings.lock:
+                srv.recordings.current = None
+                stop_run()
+        else:
+            stop_run()
     return 0
 
 

@@ -68,8 +68,8 @@ def prepare(state):
             else:
                 os.chown(p, 10001, 10001)
     sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'common'))
-    from raw_retention import initialize as prepare_raw
-    prepare_raw(state/'evidence/runtime',{r:{'uid':10001,'gid':10001} for r in ('planner','base','safety','evidence')})
+    from raw_retention import initialize as prepare_raw, recording_options
+    prepare_raw(state/'evidence/runtime',{r:{'uid':10001,'gid':10001} for r in ('planner','base','safety','evidence')},**recording_options(state/'evidence/runtime'))
     # Ownership changes do not set permissions. Apply the declared directory modes explicitly.
     for name, mode in DIRECTORIES.items(): (state / name).chmod(mode)
 

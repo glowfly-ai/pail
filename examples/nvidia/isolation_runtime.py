@@ -7,13 +7,17 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from runtime import Rig as SharedRig, HERE
+from runtime import Rig as SharedRig, HERE, compose_literal, refuse_host_substitution
 from state_store import atomic, read, source_hashes, journal
 from isolation_files import ROLES,UIDS,ENCLAVES
 
 SERVICES=('netspace',)+ROLES
 ROLE_FOR_ACTOR={'pep_gate_node':'gate','motion_bridge_node':'bridge',**{r:r for r in ('planner','endpoint','monitor','safety','evidence')}}
 
+GATE_PROBE="import json,os;from rclpy.utilities import get_rmw_implementation_identifier;print(json.dumps({'uid':os.getuid(),'rmw':get_rmw_implementation_identifier(),'security':os.getenv('ROS_SECURITY_STRATEGY'),'ros':os.getenv('ROS_DISTRO')}))"
+def gate_ready(result,ros):
+    # the gate runs as its own UID, under Enforce, on Fast DDS, and on the distribution the profile names
+    return result.get('uid')==UIDS['gate'] and result.get('security')=='Enforce' and result.get('rmw')=='rmw_fastrtps_cpp' and result.get('ros')==ros
 class IsolatedRig(SharedRig):
     def service(self,role):
         if role=='permit_fixture':raise ValueError('trusted permit fixture is not part of the isolated role set')
@@ -58,13 +62,14 @@ class IsolatedRig(SharedRig):
                     mounts.append(str(self.state/'role-logs'/role)+':/evidence/runtime')
                     if role=='planner':mounts.append(str(self.rig/'control')+':/control:ro')
                     script='mock_io.py' if role in ('safety','evidence') else 'ros_endpoint.py'
-                    service['entrypoint']=['bash','-c'];service['command']=['source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && exec python3 -u /reference/'+script+' --role '+role]
+                    service['entrypoint']=['bash','-c'];service['command']=[compose_literal('source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && exec python3 -u /reference/'+script+' --role '+role)]
             service['volumes']=mounts;services[role]=service
         atomic(self.state/'compose.json',{'services':services,'networks':old['networks']})
         self.validate_layout(read(self.state/'compose.json'))
         seal=read(self.state/'runtime-seal.json');seal['compose']=hashlib.sha256((self.state/'compose.json').read_bytes()).hexdigest();seal['role_views']=hashlib.sha256((self.state/'role-views.json').read_bytes()).hexdigest()
         atomic(self.state/'runtime-seal.json',seal)
     def validate_layout(self,compose):
+        refuse_host_substitution(compose)
         if set(compose['services'])!=set(SERVICES):raise ValueError('unexpected role service set')
         for role,c in compose['services'].items():
             if c.get('user')!=str(UIDS.get(role,11100))+':'+str(UIDS.get(role,11100)):raise ValueError('wrong UID')
@@ -130,8 +135,7 @@ print(json.dumps({'role':role,'passed':ok,'file_count':len(files),'contents_logg
     def observations(self):
         ids=self.owned()
         if len(ids)!=len(SERVICES):raise ValueError('incomplete runtime')
-        code="import json,os;from rclpy.utilities import get_rmw_implementation_identifier;print(json.dumps({'uid':os.getuid(),'rmw':get_rmw_implementation_identifier(),'security':os.getenv('ROS_SECURITY_STRATEGY')}))"
-        r=subprocess.run(self.c+['exec','-T','gate','bash','-c','source /opt/ros/humble/setup.bash && python3 -c "$1"','probe',code],capture_output=True,text=True,timeout=15)
+        r=subprocess.run(self.c+['exec','-T','gate','bash','-c','source /opt/ros/$ROS_DISTRO/setup.bash && python3 -c "$1"','probe',GATE_PROBE],capture_output=True,text=True,timeout=15)
         if r.returncode:raise ValueError('gate runtime probe unavailable')
-        result=json.loads(r.stdout);result.update(runtime_ready=result['uid']==UIDS['gate'] and result['security']=='Enforce' and result['rmw']=='rmw_fastrtps_cpp',hardware_verified=False,role_isolation=True,roles=len(ROLES))
+        result=json.loads(r.stdout);result.update(runtime_ready=gate_ready(result,self.data['profile']['platform']['ros']),hardware_verified=False,role_isolation=True,roles=len(ROLES))
         return result

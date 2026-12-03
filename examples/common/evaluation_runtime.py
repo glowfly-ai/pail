@@ -200,8 +200,34 @@ def _inspect(image):
     return json.loads(p.stdout)[0]
 
 
+def _platform():
+    """target_platform.py of this directory, also when this file was loaded by path and the directory is not on sys.path."""
+    try:
+        import target_platform
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import target_platform
+    return target_platform
+
+
+def optional_images(root):
+    """The optional image roles of this bundle: whether each is loaded and which archive carries it.
+
+    A bundle is complete without them. The archive is fetched separately; a profile that needs the role is refused
+    with this file name while the image is not loaded."""
+    root = Path(root).resolve()
+    data = json.loads((root.parent / 'images.lock.json').read_text())
+    platform, resolved = _platform(), runtime_images(root)
+    return [{'role': role, 'loaded': role in resolved, 'archive': row['name']}
+            for row in platform.image_archives(data['release_id'], data['architecture']) if row['optional'] for role in row['roles']]
+
+
 def runtime_images(root):
     """The evaluation bundle places images.lock.json beside pail-core, not in its source.
+
+    Returns {role: image ID} for the roles that are loaded. Every role of the architecture must be in the lock and
+    loaded, except an optional one (the Jazzy gate of an amd64 bundle), which is left out of the result while its
+    image is not in the store; when it is there it gets every check the others get.
 
     Keeping the lock outside the source avoids a circular source-hash/image-ID dependency.
     The delivered lock is covered by the evaluation archive's external manifest.
@@ -216,7 +242,8 @@ def runtime_images(root):
             raise ValueError('release mismatch')
         if data['protocol_sha256'] != protocol_digest(root):
             raise ValueError('protocol mismatch')
-        if set(data['images']) != {'issuer', 'microduck', 'tb3_gate'}:
+        platform = _platform()
+        if set(data['images']) != set(platform.image_roles(data['architecture'])):
             raise ValueError('image role set')
         resolved = {}
         for role, entry in data['images'].items():
@@ -232,6 +259,8 @@ def runtime_images(root):
                 try:
                     config_id, layers, candidates = _identity_from_archive(root, data, pinned)
                 except EvaluationRequired as exc:
+                    if role in platform.OPTIONAL_ROLES:
+                        continue                                        # not supplied: the bundle is complete without it
                     raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not know the pinned %s digest and no supplied image archive proves it; load the supplied image archive before running (%s)'
                                              % (role, _store_driver(), _lock_id_kind(root, data, pinned), exc)) from exc
                 for candidate in candidates:
@@ -241,15 +270,24 @@ def runtime_images(root):
                         break
                 if info is not None and info.get('RootFS', {}).get('Layers') != layers:
                     raise ValueError('runtime rootfs differs from pinned OCI config: ' + role)
+            if info is None and role in platform.OPTIONAL_ROLES:
+                continue
             if info is None:
                 raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not hold the image pinned by a %s digest; load the supplied image archive before running'
                                          % (role, _store_driver(), _lock_id_kind(root, data, pinned)))
             if info['Id'] != image or info['Os'] != 'linux' or info['Architecture'] != data['architecture']:
                 raise ValueError('image platform or identity mismatch: ' + role)
             labels = info['Config'].get('Labels') or {}
-            expected = {'issuer': 'issuer-eval', 'microduck': 'core-microduck', 'tb3_gate': 'core-tb3-gate'}
-            if labels.get('org.pail.component') != expected[role] or labels.get('org.pail.release') != data['release_id']:
+            distro = platform.role_distro(role)
+            expected = {'issuer': 'issuer-eval', 'microduck': 'core-microduck'}.get(role, 'core-tb3-gate')
+            if labels.get('org.pail.component') != expected or labels.get('org.pail.release') != data['release_id']:
                 raise ValueError('wrong Issuer/Core component/release: ' + role)
+            # A gate role carries its ROS 2 distribution and the image under it must say the same (label
+            # org.pail.ros-distro, written by the gate recipe since 0.2.6). A gate without the label was built by an
+            # earlier recipe, which was Humble only: it is accepted under the Humble role and under no other.
+            said = labels.get('org.pail.ros-distro')
+            if distro and said != distro and not (said is None and distro == 'humble'):
+                raise ValueError('gate image under role %s is not a %s image (it says %s)' % (role, distro, said))
             # A reused image keeps the layers an earlier release built. It is accepted only when the lock says
             # where they came from, the image's own labels say the same, and the layer list is the recorded one.
             reuse, reused_from = entry.get('reuse'), labels.get('org.pail.reused-from')
@@ -304,7 +342,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root', required=True, type=Path)
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument('--role', choices=('issuer', 'microduck', 'tb3_gate'))
+    what.add_argument('--role', choices=('issuer', 'microduck', 'tb3_gate', 'tb3_gate_jazzy'))
     what.add_argument('--platform', action='store_true', help='print native, or emulated bundle=<arch> docker=<arch>')
     args = ap.parse_args()
     print(platform_note(args.root) if args.platform else runtime_images(args.root)[args.role])

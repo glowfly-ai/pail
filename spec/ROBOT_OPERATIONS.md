@@ -48,6 +48,35 @@ Do not release a hold by editing its database, deleting its volume or spoofing a
 projection. BeginHold prevents new grants; it is not proof that motors have stopped.
 ConfirmQuiesced concerns software observations; it is not a certified physical stop.
 
+A hold can end the plan of a held robot. While a robot is held, the issuer does not accept a
+step-completion report for it: the report is refused, the robot's chain is revoked (journal
+record `CHAIN_REVOKED`, trigger `COMPLETION_WHILE_WITHHELD`, and a chain-revoked beacon), and
+after the hold is released a new plan has to be submitted. A step ends by its own duration
+(30 s at most under the shipped policy), so a hold that lasts longer than the step in
+progress ends that robot's plan. A plan with `cancel_active_for_affected_robots` set is still
+refused as not implemented — BeginHold itself cancels nothing — but a hold without it has
+this effect whenever a step of a held robot ends during the hold. The reason is that a step
+cut short by the hold must not be counted as done, with the plan then continuing from it.
+The same rule applies to a robot under a safe stop — a stop is the robot's own when its gate
+reported a forged or tampered token, and an operator's `Unlock` releases the robot it names —
+to every robot while the issuer itself is in safe stop or lockdown, and to a robot whose
+required attestation has lapsed (`COMPLETION_JOURNAL.md`).
+
+**A stop or a hold reaches a robot inside a delegated window.** A robot gateway that holds a
+delegated window (several steps granted at once; five under the shipped policy) does not ask
+the issuer inside it. When the issuer enters an issuer-wide safe stop or a lockdown, and when
+an operator hold begins, the issuer tells the robots concerned to put their window down with
+an authority-withheld beacon: every robot that holds a chain, for a stop or a lockdown; the
+robots the hold names, for a hold. A gateway that receives it puts its window down, so the
+robot is refused at its gate's next recheck instead of at the end of its window. The beacon is
+sent once, at the transition (a robot can get a second one when the record of a stop could not
+be written), and is best-effort: a gateway that misses it keeps its window until the window
+ends or until its next call to the issuer, where it is withheld. Before 0.2.6 the beacon was
+sent only when a robot's required attestation lapsed, and a stop or a hold reached a robot
+inside a window only when the window ended or at its next call to the issuer. The stop time of
+a robot inside a window was not measured for this release; that the beacon is sent and received
+was observed on a running software stack at a lockdown.
+
 ### Unix socket permissions are not the entire authorization policy
 
 The TB3 kit uses UID/GID 10001: gate/bridge status sockets are 0600; `agent.sock`

@@ -34,7 +34,8 @@ done
 # ROS 2 setup scripts may reference optional env vars that are unset.
 # With `set -u`, that can cause "unbound variable" errors (observed on AMENT_TRACE_SETUP_FILES).
 set +u
-source /opt/ros/humble/setup.bash
+: "${ROS_DISTRO:?ROS_DISTRO is not set in this image}"
+source /opt/ros/${ROS_DISTRO}/setup.bash
 # Prefer local_setup if present; fall back to setup.bash
 if [ -f /opt/pail_ws/install/local_setup.bash ]; then
   source /opt/pail_ws/install/local_setup.bash

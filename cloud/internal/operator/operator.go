@@ -3,12 +3,15 @@
 
 // Package operator implements the M9 recovery state machine (LLD-v2 §7.2):
 //
-//	NORMAL -> SAFE_STOP   on a reported forgery (gate reason ERR_BAD_TOKEN family)
-//	SAFE_STOP -> NORMAL   on a verified OperatorService.Unlock
-//	*      -> LOCKDOWN    only on a verified RevokeIssuerKey (permanent)
+//	robot: free -> SAFE_STOP    on a forgery-class report of that robot (ERR_BAD_TOKEN family)
+//	robot: SAFE_STOP -> free    on a verified OperatorService.Unlock that names it
+//	NORMAL -> SAFE_STOP         issuer-wide: a forgery-class report that names no robot, a full
+//	                            robot set, or a journal append failure (ForceSafeStop)
+//	SAFE_STOP -> NORMAL         on a verified Unlock naming a robot that is not itself stopped
+//	*      -> LOCKDOWN          only on a verified RevokeIssuerKey (permanent, every robot)
 //
-// While not NORMAL, the issuer refuses new plans and stops serving active
-// tokens (fail-closed; the PEP's 100ms recheck then drops the permit).
+// A stopped robot — or every robot while the issuer is not NORMAL — gets no new plan and no
+// active token (fail-closed; the PEP's 100ms recheck then drops the permit).
 package operator
 
 import (
@@ -16,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -192,11 +196,11 @@ type Guard struct {
 	// seenNonces burns nonces accepted within the time window. Only successful
 	// requests burn a nonce — otherwise an attacker could exhaust nonces.
 	seenNonces map[string]time.Time
-	// trippedRobots names the robots whose forgery reports tripped (or kept)
-	// SAFE_STOP. Unlock's signed robot_id is checked against this set (D §7.1):
-	// the signature says which robot the operator meant to clear, and until now
-	// nothing compared that against which robot tripped the stop.
-	trippedRobots map[string]bool
+	// stoppedRobots names the robots under a robot-scoped safe stop: each one reported a
+	// forgery-class refusal and stays stopped until an Unlock that names it. Unlock's signed
+	// robot_id is checked against this set (D §7.1).
+	stoppedRobots map[string]bool
+	maxStopped    int // MaxStoppedRobots; a field so that a test can lower it
 	now           func() time.Time
 }
 
@@ -220,7 +224,8 @@ func NewGuard(operatorKeys, revokedKeys map[string]ed25519.PublicKey, window tim
 		revokedKeys:   revokedKeys,
 		window:        window,
 		seenNonces:    map[string]time.Time{},
-		trippedRobots: map[string]bool{},
+		stoppedRobots: map[string]bool{},
+		maxStopped:    MaxStoppedRobots,
 		now:           time.Now,
 	}
 }
@@ -237,35 +242,98 @@ func (g *Guard) ForgeryCount() uint64 {
 	return g.forgeryCount
 }
 
-// OnForgery records a reported forgery. Returns the resulting state and
-// whether this call caused a NORMAL -> SAFE_STOP transition.
+// OnForgery records a reported forgery. It returns the scope of the stop the report belongs to
+// (StopRobot, StopIssuer; empty when the reason is not forgery-class) and whether this call caused a
+// transition: the robot entered its own safe stop, or the issuer entered the issuer-wide one.
 //
-// robotID scopes the stop (D §7.1): every counted forgery adds its robot to
-// the trip set — also while already SAFE_STOP, so a second robot's forgery
-// widens the scope instead of vanishing. An empty robotID adds nothing:
-// absence stays absent rather than becoming a name (H-B2).
-func (g *Guard) OnForgery(reason, robotID string) (State, bool) {
+// robotID scopes the stop (D §7.1): the reporting robot is stopped and nobody else. A report that
+// cannot be scoped stops the issuer instead: an empty robotID (absence stays absent rather than
+// becoming a name, H-B2), a robotID no Unlock could be signed for (the canon refuses it), or a full set.
+func (g *Guard) OnForgery(reason, robotID string) (string, bool) {
 	if !IsForgeryReason(reason) {
-		return g.State(), false
+		return "", false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.forgeryCount++
-	if robotID != "" {
-		g.trippedRobots[robotID] = true
+	if g.state == StateLockdown {
+		return StopIssuer, false // permanent already; nothing to add
 	}
+	if robotID != "" && canon.RA("robot_id", robotID) != nil {
+		robotID = "" // a name that cannot be signed into an Unlock is not a robot to stop: no one could release it
+	}
+	if robotID != "" {
+		if g.stoppedRobots[robotID] {
+			return StopRobot, false
+		}
+		if len(g.stoppedRobots) < g.maxStopped {
+			g.stoppedRobots[robotID] = true
+			return StopRobot, true
+		}
+		// The set is full: this robot cannot be recorded, so the stop cannot be scoped to it.
+	}
+	// No robot to scope the stop to (an unnamed report, or a full set): the issuer-wide stop.
 	if g.state == StateNormal {
 		g.state = StateSafeStop
-		return g.state, true
+		return StopIssuer, true
 	}
-	return g.state, false
+	return StopIssuer, false
 }
 
-// IssuanceAllowed reports whether new tokens may be issued/served.
-func (g *Guard) IssuanceAllowed() (bool, State) {
+// Stop scopes: what a safe stop covers.
+const (
+	StopRobot  = "robot"  // the robot that reported a forgery-class refusal
+	StopIssuer = "issuer" // every robot: an unnamed report, a failed journal append, a revoked issuer key
+)
+
+// Unlock effects: what an accepted Unlock changed.
+const (
+	EffectRobot  = "robot"  // the named robot left its safe stop
+	EffectIssuer = "issuer" // the issuer-wide safe stop was cleared
+	EffectNone   = "none"   // nothing was stopped
+)
+
+// MaxStoppedRobots bounds the set of robots under a robot-scoped safe stop. A caller that is not bound to
+// one robot (a local socket, the dev profile) can name any robot; past the bound the stop is issuer-wide.
+const MaxStoppedRobots = 4096
+
+// IssuanceAllowedFor reports whether tokens may be issued or served to this robot, and when not, the
+// state that forbids it and its scope: StopIssuer (SAFE_STOP or LOCKDOWN of the issuer) or StopRobot
+// (this robot's own safe stop).
+func (g *Guard) IssuanceAllowedFor(robotID string) (bool, State, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.state == StateNormal, g.state
+	if g.state != StateNormal {
+		return false, g.state, StopIssuer
+	}
+	if g.stoppedRobots[robotID] {
+		return false, StateSafeStop, StopRobot
+	}
+	return true, StateNormal, ""
+}
+
+// StoppedRobots lists the robots under a robot-scoped safe stop, sorted.
+func (g *Guard) StoppedRobots() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]string, 0, len(g.stoppedRobots))
+	for id := range g.stoppedRobots {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RestoreRobots seeds the robot-scoped stops from the journal replay at startup, before the guard serves
+// any request.
+func (g *Guard) RestoreRobots(ids []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, id := range ids {
+		if id != "" {
+			g.stoppedRobots[id] = true
+		}
+	}
 }
 
 // ForceSafeStop forces SAFE_STOP outside the forgery path (HA1 D2): a journal
@@ -274,16 +342,25 @@ func (g *Guard) IssuanceAllowed() (bool, State) {
 // may not keep granting. Recovery is the same verified Unlock as the forgery
 // path. LOCKDOWN is permanent and never downgraded.
 func (g *Guard) ForceSafeStop(reason string) State {
+	st, _ := g.ForceSafeStopEdge(reason)
+	return st
+}
+
+// ForceSafeStopEdge is ForceSafeStop that also says whether this call made the
+// transition into the issuer-wide stop. The caller uses the edge to tell robots
+// that hold a delegated window, once.
+func (g *Guard) ForceSafeStopEdge(reason string) (State, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.state == StateLockdown {
-		return g.state
+		return g.state, false
 	}
 	if g.state != StateSafeStop {
 		log.Printf("SAFE_STOP (forced): %s — issuance suspended until OperatorService.Unlock", reason)
 		g.state = StateSafeStop
+		return g.state, true
 	}
-	return g.state
+	return g.state, false
 }
 
 // Restore seeds the state machine from the HA1 journal replay at startup,
@@ -372,38 +449,52 @@ func (g *Guard) verifyLocked(canon []byte, unixMs int64, nonce, sig []byte, keyI
 // answer stands: not verified is not authorised.
 //
 // The returned scope verdict (D §7.1) says how the signed robot_id related to
-// the trip set, so the caller can journal it. Three values, not folded:
-//   - ScopeMatched: the set was non-empty and named this robot; the set is
-//     cleared on the transition (a stale scope must not outlive the stop).
-//   - ScopeNoRecord: the set was empty — a ForceSafeStop (journal failure) or
-//     a post-restart guard has no robot scope. The unlock proceeds, but the
-//     record must not read as "checked and matched" afterwards (H-B2).
-//   - ScopeMismatch: the set was non-empty and did not name this robot — the
-//     unlock is refused. The nonce is already burned by then (verify precedes
+// the set of stopped robots, so the caller can journal it. Three values, not folded:
+//   - ScopeMatched: this robot was under its own safe stop; it alone is released.
+//   - ScopeNoRecord: this robot was not stopped and no other robot's stop stands in the
+//     way — the issuer-wide stop (a ForceSafeStop, an unnamed report, an older journal) is
+//     cleared, or nothing was stopped. The record must not read as "checked and matched" (H-B2).
+//   - ScopeMismatch: other robots are stopped, this one is not, and there is no issuer-wide
+//     stop — the unlock is refused. The nonce is already burned by then (verify precedes
 //     policy); the operator signs a fresh command for the right robot.
+//
+// The exact order of the cases is at UnlockEffect.
 func (g *Guard) Unlock(robotID string, unixMs int64, nonce, sig []byte, keyID string) (string, error) {
+	verdict, _, err := g.UnlockEffect(robotID, unixMs, nonce, sig, keyID)
+	return verdict, err
+}
+
+// UnlockEffect is Unlock with the effect it had (EffectRobot, EffectIssuer, EffectNone; empty when refused).
+// After the signature, window and nonce checks:
+//  1. the named robot is under a robot-scoped stop -> matched: that robot alone is released;
+//  2. otherwise, the issuer-wide SAFE_STOP is in force -> no_scope_recorded: it is cleared, robot stops stay;
+//  3. otherwise, other robots are stopped -> mismatch: refused (the nonce is burned by then);
+//  4. nothing is stopped -> no_scope_recorded: accepted, nothing changes.
+func (g *Guard) UnlockEffect(robotID string, unixMs int64, nonce, sig []byte, keyID string) (string, string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.state == StateLockdown {
-		return "", ErrLockdown
+		return "", "", ErrLockdown
 	}
 	c, err := UnlockCanon(robotID, unixMs, nonce, keyID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := g.verifyLocked(c, unixMs, nonce, sig, keyID); err != nil {
-		return "", err
+		return "", "", err
 	}
-	scope := ScopeNoRecord
-	if len(g.trippedRobots) > 0 {
-		if !g.trippedRobots[robotID] {
-			return ScopeMismatch, ErrScopeMismatch
-		}
-		scope = ScopeMatched
+	switch {
+	case g.stoppedRobots[robotID]:
+		delete(g.stoppedRobots, robotID)
+		return ScopeMatched, EffectRobot, nil
+	case g.state == StateSafeStop:
+		g.state = StateNormal
+		return ScopeNoRecord, EffectIssuer, nil
+	case len(g.stoppedRobots) > 0:
+		return ScopeMismatch, "", ErrScopeMismatch
+	default:
+		return ScopeNoRecord, EffectNone, nil
 	}
-	g.state = StateNormal
-	g.trippedRobots = map[string]bool{}
-	return scope, nil
 }
 
 // RevokeIssuerKey transitions to permanent LOCKDOWN. reqKeyID must name the

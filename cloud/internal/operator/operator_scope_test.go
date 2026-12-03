@@ -39,7 +39,7 @@ func TestUnlockScopeVerdict(t *testing.T) {
 	if !errors.Is(err, ErrScopeMismatch) || scope != ScopeMismatch {
 		t.Fatalf("범위 불일치가 거부되지 않았다: scope=%q err=%v", scope, err)
 	}
-	if ok, st := g.IssuanceAllowed(); ok || st != StateSafeStop {
+	if ok, st := allowed(g, "robot-1"); ok || st != StateSafeStop {
 		t.Fatalf("불일치 거부 후에도 SAFE_STOP 이어야 한다: allowed=%v state=%v", ok, st)
 	}
 	// 검증이 범위 대조보다 앞서므로 nonce 는 이미 소모됐다 — 같은 명령의 재사용은
@@ -48,32 +48,36 @@ func TestUnlockScopeVerdict(t *testing.T) {
 		t.Fatalf("불일치로 소모된 nonce 의 재사용이 재생 거부가 아니다: scope=%q err=%v", scope, err)
 	}
 
-	// ② 확대: SAFE_STOP 중 robot-2 의 위조가 추가로 보고되면 집합이 넓어진다 —
-	// 이미 정지 상태라는 이유로 두 번째 로봇의 이름이 증발하면 안 된다.
+	// ② 로봇별 해제: robot-2 의 위조가 추가로 보고되면 robot-2 도 걸린다. robot-2 를 지목한
+	// 해제는 robot-2 만 푼다 — robot-1 은 자기 이름의 해제가 올 때까지 걸려 있다.
 	g.OnForgery("ERR_TAMPERED", "robot-2")
 	n2 := okNonce("scope-n2")
 	ms2, sig2 := signUnlock(t, priv, "robot-2", n2)
 	scope, err = g.Unlock("robot-2", ms2, n2, sig2, "op-key-1")
 	if err != nil || scope != ScopeMatched {
-		t.Fatalf("확대된 집합의 로봇으로 해제가 안 된다: scope=%q err=%v", scope, err)
+		t.Fatalf("걸린 로봇을 지목한 해제가 안 된다: scope=%q err=%v", scope, err)
 	}
-	if ok, _ := g.IssuanceAllowed(); !ok {
-		t.Fatal("matched 해제 후 발급이 재개되어야 한다")
+	if ok, _ := allowed(g, "robot-2"); !ok {
+		t.Fatal("matched 해제 후 robot-2 의 발급이 재개되어야 한다")
+	}
+	if ok, st := allowed(g, "robot-1"); ok || st != StateSafeStop {
+		t.Fatalf("robot-2 의 해제가 robot-1 까지 풀었다: allowed=%v state=%v", ok, st)
 	}
 
-	// ③ 집합 소거: 해제가 집합을 비웠다. 다음 정지가 robot-2 만 지목하면 지난
-	// 정지의 robot-1 은 더 이상 유효 범위가 아니다 — 낡은 범위가 정지를 넘어
-	// 살아남으면 지난 사건의 이름으로 이번 정지를 풀 수 있게 된다.
-	g.OnForgery("ERR_SCHEMA", "robot-2")
+	// ③ 풀린 로봇은 더 이상 유효 범위가 아니다: robot-2 를 다시 지목하면 (robot-1 만 걸려
+	// 있으므로) 불일치로 거부된다. robot-1 을 지목해야 robot-1 이 풀린다.
 	n3 := okNonce("scope-n3")
-	ms3, sig3 := signUnlock(t, priv, "robot-1", n3)
-	if scope, err := g.Unlock("robot-1", ms3, n3, sig3, "op-key-1"); !errors.Is(err, ErrScopeMismatch) || scope != ScopeMismatch {
-		t.Fatalf("소거됐어야 할 robot-1 이 아직 유효 범위다: scope=%q err=%v", scope, err)
+	ms3, sig3 := signUnlock(t, priv, "robot-2", n3)
+	if scope, err := g.Unlock("robot-2", ms3, n3, sig3, "op-key-1"); !errors.Is(err, ErrScopeMismatch) || scope != ScopeMismatch {
+		t.Fatalf("이미 풀린 robot-2 가 아직 유효 범위다: scope=%q err=%v", scope, err)
 	}
 	n4 := okNonce("scope-n4")
-	ms4, sig4 := signUnlock(t, priv, "robot-2", n4)
-	if scope, err := g.Unlock("robot-2", ms4, n4, sig4, "op-key-1"); err != nil || scope != ScopeMatched {
-		t.Fatalf("이번 정지의 로봇으로 해제가 안 된다: scope=%q err=%v", scope, err)
+	ms4, sig4 := signUnlock(t, priv, "robot-1", n4)
+	if scope, err := g.Unlock("robot-1", ms4, n4, sig4, "op-key-1"); err != nil || scope != ScopeMatched {
+		t.Fatalf("걸린 로봇으로 해제가 안 된다: scope=%q err=%v", scope, err)
+	}
+	if ok, _ := allowed(g, "robot-1"); !ok {
+		t.Fatal("matched 해제 후 robot-1 의 발급이 재개되어야 한다")
 	}
 
 	// ④ no_scope_recorded: ForceSafeStop(저널 실패 경로)은 로봇 범위가 없다.
@@ -84,7 +88,7 @@ func TestUnlockScopeVerdict(t *testing.T) {
 	if scope, err := g.Unlock("robot-9", ms5, n5, sig5, "op-key-1"); err != nil || scope != ScopeNoRecord {
 		t.Fatalf("범위 기록 없는 정지의 해제 판정이 %q (want %q), err=%v", scope, ScopeNoRecord, err)
 	}
-	if ok, _ := g.IssuanceAllowed(); !ok {
+	if ok, _ := allowed(g, "robot-1"); !ok {
 		t.Fatal("no_scope_recorded 해제 후 발급이 재개되어야 한다")
 	}
 

@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **Release purpose and limits.** PAIL 0.2.4 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
+> **Release purpose and limits.** PAIL 0.2.6 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
 
 **An LLM planner hallucinates `forward 30 m`. A node nobody registered starts
 publishing to `/cmd_vel`. With PAIL in front of the base, neither command reaches
@@ -41,7 +41,7 @@ Three commands on a laptop with Docker. The issuer, the gate and the motion brid
 are the real components; only the TurtleBot3 base, its tag reader and its safety
 feed are simulated. No ROS on the host, no account, no hardware. Download the
 evaluation bundle for your architecture from the
-[0.2.4 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.4) and run
+[0.2.6 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.6) and run
 these from its directory:
 
 ```sh
@@ -169,7 +169,7 @@ certification; a hardware judge with raised wheels is not floor driving.
 | Software bundles (Docker, Linux) | Microduck preview, simulated TurtleBot3 base, fleet, adapter conformance, lifecycle, plan supersede | Microduck 15/15 · simulated TurtleBot3 test 8/8 checks · fleet of two robots, 15/15 each · gate CTest 37/37 · lifecycle 21/21 · supersede 8/8 | the measured validation report (VALIDATION) shipped inside each evaluation bundle; [TRY_IT.md](TRY_IT.md) |
 |<!-- hw-measurements:begin hardware_row --> TurtleBot3 hardware (wheels raised) | Encoder-based observation and acceptance judge | Latest independent hardware evidence: 13/13 scenes x3 on the final 0.2.0-preview.45 bundle; evidence is scoped to that build and is not a hardware acceptance claim for this release | [examples/tb3/HARDWARE.md](examples/tb3/HARDWARE.md) §8 <!-- hw-measurements:end hardware_row -->|
 | Jetson Orin Nano Super (native arm64, CPU only) | role-isolated synthetic reference with the real gate and bridge | 7/7 scenarios; 8-hour segmented soak: 752 exercise/cancel cycles, 22 injected faults, every cleanup PASS | [examples/nvidia/README.md](examples/nvidia/README.md) |
-| Isaac Sim 6.0.1 on one L40S VM (Linux amd64) | the actual SDK endpoint behind the same gate; BS-01..12 / BP-01..12 bypass and lifecycle matrix | 14 of 14 cases PASS in two fresh-state repeats of the release run, 28 of 28 runs complete (the BP-11 positive control is DETECTED); one run of an earlier pre-release recorded one INCONCLUSIVE, disclosed on the release page and in ISAAC.md; rest is judged on position change per physics step, with the SDK-reported velocities kept as evidence | [examples/nvidia/ISAAC.md](examples/nvidia/ISAAC.md) |
+| Isaac Sim 6.0.1 on one L40S VM (Linux amd64) | the actual SDK endpoint behind the same gate; BS-01..12 / BP-01..12 bypass and lifecycle matrix | 0.2.0: 11 judged cases and 3 fixtures, each run twice; 28/28 complete, 26 PASS and 2 DETECTED (both BP-11 controls); one run of an earlier pre-release recorded one INCONCLUSIVE, disclosed on the release page and in ISAAC.md; rest is judged on position change per physics step, with the SDK-reported velocities kept as evidence | [examples/nvidia/ISAAC.md](examples/nvidia/ISAAC.md) |
 
 The recipient path of the delivered archives has been reproduced by an evaluation
 run that did not share the publisher's working tree: on an Apple Silicon Mac for every
@@ -285,7 +285,10 @@ Start with [the adapter contract](spec/ADAPTER_CONTRACT.md), then
 [the skill registry](spec/SKILLS.md) and [adapter status table](spec/ADAPTERS.tsv).
 The [conformance harness](pvs-public/conformance/) measures a configured adapter;
 fake conformance is not physical-hardware certification. This release includes
-the ROS2/TB3 reference and the optional Microduck software preview; Viam is not bundled.
+the ROS2/TB3 reference and the optional Microduck software preview. The experimental gRPC
+interposer for Viam's base API is included as source only
+([`adapters/grpc_interposer`](adapters/grpc_interposer/README.md)): no image of it is in the
+bundle, and viam-server is not included.
 
 ### ROS 2, hardware and simulation
 

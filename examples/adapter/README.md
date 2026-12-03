@@ -143,11 +143,22 @@ is green before your code is in it:
 
 ```sh
 ( set -e; cd "$EVAL"
-  IMG=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["images"]["microduck"]["id"])' images.lock.json)
-  C=$(docker create "$IMG"); docker cp "$C:/usr/local/bin/pail-duckd" /tmp/reference-pail-duckd; docker rm "$C" >/dev/null
-  python3 evaluation.py test-adapter --adapter-binary /tmp/reference-pail-duckd --state /tmp/ad-reference )
+  export PYTHONPATH="$EVAL/pail-core/examples/common" PYTHONDONTWRITEBYTECODE=1
+  IMG=$(python3 -c 'import json; from target_platform import image_tags; lock=json.load(open("images.lock.json")); print(image_tags(lock["release_id"], lock["architecture"])["microduck"])')
+  EXPECTED=$(python3 -c 'from evaluation_runtime import runtime_images; print(runtime_images("pail-core")["microduck"])')
+  C=$(docker create --pull=never "$IMG")
+  trap 'docker rm "$C" >/dev/null' EXIT
+  test "$(docker inspect --format '{{.Image}}' "$C")" = "$EXPECTED" || { echo "Image does not match the loaded bundle: $IMG" >&2; exit 1; }
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/ad-reference.XXXXXX"); echo "Reference test directory: $WORK"
+  docker cp "$C:/usr/local/bin/pail-duckd" "$WORK/pail-duckd"
+  python3 evaluation.py test-adapter --adapter-binary "$WORK/pail-duckd" --state "$WORK/state" )
 # PASS_WITH_LIMITATIONS 17 pass / 0 fail / 1 skip; run.json custom_adapter.sha256 == sha256sum of the file
 ```
+
+Exploring a bundle of the other architecture under emulation (an amd64 bundle on Apple Silicon,
+for example) ends this block with `ARCH_MISMATCH`. For such a look, add `--allow-emulation` to the
+`test-adapter` command yourself. The run then records `emulated: true` and is not a measurement of
+that bundle.
 
 **Step 2 — build your own from source** in a working copy (online; the delivered tree
 stays pristine): the gate library first, then the adapter against it. Prerequisites on

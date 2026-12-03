@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **공개 목적과 한계.** PAIL 0.2.4는 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
+> **공개 목적과 한계.** PAIL 0.2.6는 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
 
 > This is the Korean edition. The canonical document is
 > [`README.md`](README.md) (English).
@@ -33,7 +33,7 @@ Jetson Orin Nano Super(네이티브 CPU), L40S 위의 Isaac Sim(amd64)에서 측
 
 Docker 가 있는 노트북에서 명령 세 줄이다. 이슈어·게이트·모션 브리지는 실제 구성 요소이고,
 시뮬레이션인 것은 TurtleBot3 베이스와 태그 리더, 안전 피드뿐이다. 호스트 ROS 도, 계정도,
-하드웨어도 필요 없다. 평가 꾸러미는 [0.2.4 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.4)에서
+하드웨어도 필요 없다. 평가 꾸러미는 [0.2.6 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.6)에서
 아키텍처에 맞는 것을 받아 그 디렉터리에서 아래를 실행한다.
 
 ```sh
@@ -151,7 +151,7 @@ v5 스킬 등재부를 명시적으로 선택하고, 원본 관측과 기계 판
 | 소프트웨어 꾸러미(Docker, Linux) | Microduck 프리뷰, 시뮬레이션 TurtleBot3 베이스, fleet, 어댑터 적합성, 수명주기, 계획 대체 | Microduck 15/15 · 시뮬레이션 TurtleBot3 시험 8/8 점검 · 로봇 2대 fleet 각 15/15 · 게이트 CTest 37/37 · 수명주기 21/21 · 대체 8/8 | 각 평가 꾸러미 안에 든 측정 검증 보고서(VALIDATION); [TRY_IT.ko.md](TRY_IT.ko.md) |
 |<!-- hw-measurements:begin hardware_row --> TurtleBot3 실물(바퀴 띄움) | 엔코더 관측·수락 판정기 | 최신 독립 실물 근거: 최종 0.2.0-preview.45 꾸러미에서 13/13 장면 x3. 해당 빌드의 근거이며 이 릴리스의 실물 수락 주장이 아님 | [examples/tb3/HARDWARE.ko.md](examples/tb3/HARDWARE.ko.md) §8 <!-- hw-measurements:end hardware_row -->|
 | Jetson Orin Nano Super(네이티브 arm64, CPU) | 실제 게이트·브리지를 쓰는 역할 격리 합성 참조 | 7/7 시나리오; 8시간 분할 반복: exercise/cancel 752회, 결함 주입 22회, 정리 전부 PASS | [examples/nvidia/README.ko.md](examples/nvidia/README.ko.md) |
-| L40S VM 1대 위의 Isaac Sim 6.0.1(Linux amd64) | 같은 게이트 뒤의 실제 SDK endpoint; BS-01~12·BP-01~12 우회·수명주기 행렬 | 14 케이스 전부 릴리스 실행의 새 상태 반복 2회 PASS, 28/28 완료(BP-11 양성 대조는 DETECTED); 같은 이미지의 이전 시험판의 실행 1회는 INCONCLUSIVE 1건을 기록했고 release 페이지와 ISAAC.ko.md 에 공개했다; 정지는 physics step 당 위치 변화로 판정하고 SDK 보고 velocity 는 증거로 보존 | [examples/nvidia/ISAAC.ko.md](examples/nvidia/ISAAC.ko.md) |
+| L40S VM 1대 위의 Isaac Sim 6.0.1(Linux amd64) | 같은 게이트 뒤의 실제 SDK endpoint; BS-01~12·BP-01~12 우회·수명주기 행렬 | 0.2.0: 판정 사례 11개와 픽스처 3개를 각 2회 실행해 28/28 완료. 26 PASS, 2 DETECTED(BP-11 양성 대조군 2회), 같은 이미지의 이전 시험판의 실행 1회는 INCONCLUSIVE 1건을 기록했고 release 페이지와 ISAAC.ko.md 에 공개했다; 정지는 physics step 당 위치 변화로 판정하고 SDK 보고 velocity 는 증거로 보존 | [examples/nvidia/ISAAC.ko.md](examples/nvidia/ISAAC.ko.md) |
 
 전달된 아카이브의 수령자 경로는 발행자의 작업 트리를 공유하지 않는 평가 실행이 재현했다:
 이 분할 꾸러미 계열의 모든 빌드를 Apple Silicon Mac 에서, 변경이 amd64 경로에 닿은 빌드를
@@ -254,7 +254,9 @@ ROS 가 없는 로봇은 [C ABI 어댑터 계약](spec/ADAPTER_CONTRACT.md)으�
 
 [어댑터 계약](spec/ADAPTER_CONTRACT.md), [스킬 등재부](spec/SKILLS.md),
 [어댑터 상태표](spec/ADAPTERS.tsv), [적합성 하네스](pvs-public/conformance/)를 참고하세요.
-fake 시험은 실제 로봇 인증이 아니며 별도 어댑터 전체 소스가 동봉됐다는 뜻도 아닙니다.
+fake 시험은 실제 로봇 인증이 아닙니다. Viam 구동체 API용 gRPC interposer는 실험 단계이며 소스로만
+들어 있습니다([`adapters/grpc_interposer`](adapters/grpc_interposer/README.ko.md)). 꾸러미에 그 이미지는 없고
+viam-server도 포함하지 않습니다.
 
 네이티브 독립 검증기를 빌드하려면 Go 1.27.4 이상이 필요합니다. Go가 없는 호스트는
 `golang:1.27.4` 이미지를 받은 뒤 검증기 자체는 네트워크 차단 상태의 Docker 로 돌릴 수 있습니다

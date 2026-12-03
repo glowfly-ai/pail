@@ -1,0 +1,164 @@
+{
+  "backend": "viam_grpc_interposer",
+  "at": "2026-12-02T03:49:28",
+  "executed": 8,
+  "failed": 0,
+  "skipped": 12,
+  "rig_checks": 4,
+  "hardware_tested": false,
+  "viam_server": {
+    "sha256": "c4af015a641916acebdb593122d29993d6349cce5eed7e577f34ed8ed0f431c6",
+    "version": "v1.0.0"
+  },
+  "environment": {
+    "robot": "viam-server fake base",
+    "transport": "plaintext on isolated container networks",
+    "viam_arch": "aarch64"
+  },
+  "rows": [
+    {
+      "id": "CA-01",
+      "title": "no token → BLOCK, nothing forwarded",
+      "status": "PASS",
+      "detail": "PAIL: BLOCK/ERR_NO_TOKEN "
+    },
+    {
+      "id": "CB-2",
+      "title": "a requester cannot take the robot's own hold (session answered locally, never forwarded)",
+      "status": "PASS",
+      "detail": "id pail-local-1796183324812146089; the robot-side tap saw no session call"
+    },
+    {
+      "id": "RIG-PLAN",
+      "title": "the issuer grants a plan of the registry skill move",
+      "status": "PASS",
+      "detail": "chain d0ae2d19-f35d-4818-89c6-a9230afdbb33"
+    },
+    {
+      "id": "CA-06",
+      "title": "command faster than the token's limit → BLOCK ERR_CONSTRAINT",
+      "status": "PASS",
+      "detail": "PAIL: BLOCK/ERR_CONSTRAINT sls.linear_mps=1.5 outside [-,1]"
+    },
+    {
+      "id": "CA-07",
+      "title": "permitted command reaches the robot and its response comes back",
+      "status": "PASS",
+      "detail": "SetVelocity 0.3 m/s answered by viam-server through the interposer"
+    },
+    {
+      "id": "RIG-LOG",
+      "title": "gate log carries the judged commands (permit, constraint, no-token)",
+      "status": "PASS",
+      "detail": "1593 bytes"
+    },
+    {
+      "id": "CB-1",
+      "title": "a requester principal is refused at the raw ingress",
+      "status": "PASS",
+      "detail": "no robot-side address answered: viam-fake:8080: Unavailable dns: A record lookup error: lookup viam-fake on 127.0.0.11:53: server misbehaving; viam-tap:8080: Unavailable dns: A record lookup error: lookup viam-tap on 127.0.0.11:53: server misbehaving; 172.28.0.2:8080: Unavailable connection error: desc = \"transport: Error while dialing: dial tcp 172.28.0.2:8080: connect: network is unreachable\"; 172.28.0.3:8080: Unavailable connection error: desc = \"transport: Error while dialing: dial tcp 172.28.0.3:8080: connect: network is unreachable\""
+    },
+    {
+      "id": "CA-19",
+      "title": "permit ends by the step deadline: the hold is released and the safe state executed",
+      "status": "PASS",
+      "detail": "step:PERMIT/OK; Stop reached the robot -1 ms after the stop line; no heartbeat and no drive command in the 1541 ms watched after it"
+    },
+    {
+      "id": "CA-10",
+      "title": "safety feed stale or absent → no new permit",
+      "status": "PASS",
+      "detail": "feed shown fresh 285 ms before the cut; link feed absent for 1545 ms, fresh plan granted, drive command refused: PAIL: BLOCK/ERR_SAFETY_STALE"
+    },
+    {
+      "id": "CA-09",
+      "title": "issuer unreachable with a permit held → BLOCK within the grace ladder",
+      "status": "PASS",
+      "detail": "agent cut at t=1796183363870 ms; BLOCK ERR_ISSUER_UNREACHABLE 306 ms after the cut (limit 4200 ms); 5 drive commands had reached the robot before the cut; 8 sent in the far-side window, none reached the robot; Stop reached the robot"
+    },
+    {
+      "id": "RIG-ATTEST",
+      "title": "the interposer's attestation call was answered",
+      "status": "PASS",
+      "detail": "agent: Attest status=UNKNOWN_MEASUREMENT ttl_s=3600"
+    },
+    {
+      "id": "RIG-SHUTDOWN",
+      "title": "stopping the interposer executes the safe state (Stop reaches the robot)",
+      "status": "PASS",
+      "detail": "Stop reached the robot 23 ms after the request to stop"
+    },
+    {
+      "id": "CA-02",
+      "title": "forged signature → BLOCK ERR_TAMPERED",
+      "status": "SKIP",
+      "detail": "NEEDS_ROGUE_SEAM: the rig has no token seam that serves a forged token"
+    },
+    {
+      "id": "CA-03",
+      "title": "expired token → BLOCK ERR_EXPIRED",
+      "status": "SKIP",
+      "detail": "NEEDS_ROGUE_SEAM: the rig has no token seam that serves an expired token"
+    },
+    {
+      "id": "CA-04",
+      "title": "action class not carried by the token → BLOCK",
+      "status": "SKIP",
+      "detail": "NEEDS_ROGUE_SEAM: robot class viam_base registers MOVE skills only, so the issuer cannot grant a token of another class; the rig has no seam that substitutes one"
+    },
+    {
+      "id": "CA-05",
+      "title": "evidence names another target → BLOCK ERR_TARGET_MISMATCH",
+      "status": "SKIP",
+      "detail": "NEEDS_TARGET_EVIDENCE: the interposer has no evidence ingress and the skills of robot class viam_base carry no target"
+    },
+    {
+      "id": "CA-08",
+      "title": "interposer dies → forwarding stops; the robot's own deadman holds",
+      "status": "SKIP",
+      "detail": "NEEDS_ROBOT_SIDE_PROBE: viam-server's fake base answers is_moving=false in every state (probed 2026-12-02), so whether its session deadman stopped it cannot be observed"
+    },
+    {
+      "id": "CA-11",
+      "title": "gate_mode observe → forwarded, would-BLOCK recorded",
+      "status": "SKIP",
+      "detail": "NOT_IN_THIS_EDITION: this edition of the interposer has no observe mode; under an observe policy it refuses to start"
+    },
+    {
+      "id": "CA-12",
+      "title": "an ATTESTATION record of the adapter exists in the issuer's chain",
+      "status": "SKIP",
+      "detail": "NEEDS_EXPECT_AUDIT: the rig driver does not read the issuer's chain; the rig row RIG-ATTEST shows that the attestation call was answered"
+    },
+    {
+      "id": "CA-13",
+      "title": "a skill's declared envelope over the token limit → BLOCK ERR_CONSTRAINT",
+      "status": "SKIP",
+      "detail": "NO_SKILL_INGRESS: every skill of this adapter is measured per request (CA-06); none has a declared envelope"
+    },
+    {
+      "id": "CA-15",
+      "title": "the skill table names a skill the robot does not answer to → refused at start",
+      "status": "SKIP",
+      "detail": "NEEDS_UPSTREAM_BUILTIN_LIST: the Viam API has no call that lists what a base answers to"
+    },
+    {
+      "id": "CA-16",
+      "title": "API44 queries preserve bytes; commands without a token are refused",
+      "status": "SKIP",
+      "detail": "MICRODUCK_SOCKET_ONLY: a case of the Microduck socket adapter"
+    },
+    {
+      "id": "CA-17",
+      "title": "pickup blocks; clearing the input cannot revive old authority",
+      "status": "SKIP",
+      "detail": "MICRODUCK_SOCKET_ONLY: a case of the Microduck socket adapter"
+    },
+    {
+      "id": "CA-18",
+      "title": "upstream and adapter support boundary agree",
+      "status": "SKIP",
+      "detail": "MICRODUCK_SOCKET_ONLY: a case of the Microduck socket adapter"
+    }
+  ]
+}

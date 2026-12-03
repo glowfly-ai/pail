@@ -1,0 +1,11 @@
+# Synthetic software-only site of the Viam conformance rig. No customer configuration or physical device.
+site: viam-rig
+schema: v3
+zones:
+  - {id: bench, type: work_area, adjacent: []}
+objects:
+  - {id: box-12, at: bench}
+robots:
+  - {id: robot-1, robot_class: viam_base, capabilities: [move], schema: v3, home: bench}
+policy:
+  unverified_targets: allow

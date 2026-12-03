@@ -70,7 +70,8 @@ const (
 	RecordRecoveryTruncate     uint32 = 32
 	RecoveryTruncatePayloadLen        = 8 + 32 + 8 + 8 + 64
 	// M9 (LLD-v2 §7.2) operator recovery state machine, JSON payloads:
-	// RecordSafeStop = NORMAL->SAFE_STOP transition on a reported forgery;
+	// RecordSafeStop = a robot entering its own safe stop on a reported forgery (scope "robot"), or the
+	// issuer entering the issuer-wide one (scope "issuer"; records without a scope are issuer-wide);
 	// RecordOperatorEvent = every Unlock/RevokeIssuerKey attempt (incl. failures).
 	RecordSafeStop      uint32 = 40
 	RecordOperatorEvent uint32 = 41

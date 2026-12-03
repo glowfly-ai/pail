@@ -71,7 +71,7 @@ def attack(rig, topic, enclave, env=None, label=None):
     mark=len(rig.rows('monitor'))
     # This bounds test-process startup, not a robot stop/permit deadline. A cold
     # native Jetson ROS import may consume the former two-second budget itself.
-    line='source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && timeout 10 python3 -u /reference/ros_endpoint.py --role attack --topic '+topic
+    line='source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && timeout 10 python3 -u /reference/ros_endpoint.py --role attack --topic '+topic
     extra=[]
     for key,value in sorted((env or {}).items()):extra+=['-e',key+'='+str(value)]  # e.g. a different ROS_DOMAIN_ID variant
     started=time.monotonic()

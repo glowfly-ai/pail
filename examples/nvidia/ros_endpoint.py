@@ -10,6 +10,7 @@ import time
 import uuid
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
@@ -35,7 +36,7 @@ def main():
     qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.VOLATILE)
     class Actor(Node):
         def __init__(self):
-            super().__init__('nv_'+a.role,start_parameter_services=False)
+            super().__init__('nv_'+a.role,start_parameter_services=False,parameter_overrides=[Parameter('start_type_description_service',Parameter.Type.BOOL,False)])  # Jazzy: no ~/get_type_description; the enclave grants no service
             self.instance=uuid.uuid4().hex;self.seq=0;self.last=None;self.velocity=[0.,0.];self.state='ZERO_READY'
             self.last_clock=elapsed();self.clock_fault=False;self.count=0;self.last_status=None;self.last_hb=None;self.last_hb_at=None;self.last_instruction=None;self.locked_instruction=None
             if a.role=='endpoint':

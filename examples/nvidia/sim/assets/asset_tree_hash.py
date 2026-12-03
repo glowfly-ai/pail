@@ -5,12 +5,13 @@
 Two tree hashes and a semantic summary (preview.15 P15-L1, preview.16 P16-M1):
 
 - ``assets_sha256``: raw bytes of every file. Not reproducible across runs: the importer writes the names of
-  its two scratch directories (``/tmp/tmpXXXXXXXX/`` and ``/tmp/urdf_import_<robot>_<random>/``) into the USD
-  ``doc`` strings, and inside the binary crate files (``*.usd``/``*.usdc``) those strings are not bytes a text
-  substitution can reach. This is what ``make_isaac_profile.py`` pins for the tree you actually use.
-- ``assets_sha256_normalized``: text layers (``*.usda``) with both scratch paths replaced by constants; binary
+  its scratch directories (``/tmp/tmpXXXXXXXX/`` and ``/tmp/urdf_import_<robot>_<random>/``; the Isaac Sim
+  6.2.0 importer also ``<output>/<robot>/.asset-transformer-<random>/``) into the USD ``doc`` strings, and
+  inside the binary crate files (``*.usd``/``*.usdc``) those strings are not bytes a text substitution can
+  reach. This is what ``make_isaac_profile.py`` pins for the tree you actually use.
+- ``assets_sha256_normalized``: text layers (``*.usda``) with the scratch paths replaced by constants; binary
   crate layers exported to USDA text with pxr (``Sdf.Layer.ExportToString``) and normalized the same way;
-  every other file by raw bytes. This is the value to compare across runs and with ASSETS.md.
+  every other file by its bytes after the same replacements. This is the value to compare across runs and with ASSETS.md.
 - ``semantics``: joint prim names, prim count, mesh point/face counts and link masses read from the composed
   stage — what the gate's test actually depends on; ``semantics_sha256`` is its digest.
 
@@ -25,7 +26,11 @@ import sys
 from pathlib import Path
 
 TMP_PATTERNS = (re.compile(rb'/tmp/tmp[A-Za-z0-9_]+/'), re.compile(rb'/tmp/urdf_import_[^/\s"]+/'))
-NORMALIZATION = '/tmp/tmp*/ -> /tmp/<importer-tmp>/ ; /tmp/urdf_import_*/ -> /tmp/<importer-urdf-tmp>/ ; binary USD layers exported to USDA text first'
+# Isaac Sim 6.2.0 (measured 2026-12-01): the importer's asset transformer works in a hidden directory under
+# the output tree and leaves its random name in the doc string of payloads/base.usda.
+TRANSFORMER_PATTERN = re.compile(rb'/\.asset-transformer-[^/\s"]+/')
+NORMALIZATION = ('/tmp/tmp*/ -> /tmp/<importer-tmp>/ ; /tmp/urdf_import_*/ -> /tmp/<importer-urdf-tmp>/ ; '
+                 '/.asset-transformer-*/ -> /.asset-transformer-<tmp>/ ; binary USD layers exported to USDA text first')
 BINARY_LAYER = ('.usd', '.usdc')
 
 
@@ -43,7 +48,8 @@ def _pxr():
 
 def normalize(data):
     data = TMP_PATTERNS[0].sub(b'/tmp/<importer-tmp>/', data)
-    return TMP_PATTERNS[1].sub(b'/tmp/<importer-urdf-tmp>/', data)
+    data = TMP_PATTERNS[1].sub(b'/tmp/<importer-urdf-tmp>/', data)
+    return TRANSFORMER_PATTERN.sub(b'/.asset-transformer-<tmp>/', data)
 
 
 def layer_text(Sdf, path):

@@ -111,6 +111,22 @@ void CheckRow(const char *gid, const char *note, const GateInputs &in, const Exp
   }
 }
 
+// A recheck stop of a held permit: the nine fields, and the cause written in `detail`.
+// `detail_part` is compared as a substring so that a row may pin a marker that is the
+// whole detail ("stop:...") or a part of a longer one ("path=recheck").
+void CheckStop(const char *gid, const char *note, const GateInputs &in, const Expect &e,
+               const char *detail_part) {
+  CheckRow(gid, note, in, e);
+  const GateDecision d = decide(in);
+  const bool ok = detail_part[0] == '\0' ? d.detail.empty()
+                                         : d.detail.find(detail_part) != std::string::npos;
+  if (!ok) {
+    std::fprintf(stderr, "  FAIL [%s] %s\n       detail got \"%s\" want \"%s\"\n", gid, note,
+                 d.detail.c_str(), detail_part);
+    ++g_failures;
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 // PAIL-CASE: IssuerUnreachable
@@ -163,14 +179,15 @@ static int CaseRevoked() {  // G-ENF-12
   in.token_view.ok = false;
   in.token_view.status = "REVOKED";
   in.supplier.permit_grace_n = 0;
-  CheckRow("G-ENF-12", "recheck, grace_n=0: revoked stops the permit", in,
-           Block("ERR_REVOKED", false));
+  // The stop of a held permit is reported once, with its cause (stop record).
+  CheckStop("G-ENF-12", "recheck, grace_n=0: revoked stops the permit", in,
+            Block("ERR_REVOKED", true), "stop:issuer_answered_revoked");
 
   // A negative answer is never graced — grace covers only UNREACHABLE.
   in.supplier.permit_grace_n = 3;
   in.supplier.unreachable_streak = 0;
-  CheckRow("G-ENF-12", "recheck, grace_n=3: revocation still immediate", in,
-           Block("ERR_REVOKED", false));
+  CheckStop("G-ENF-12", "recheck, grace_n=3: revocation still immediate", in,
+            Block("ERR_REVOKED", true), "stop:issuer_answered_revoked");
 
   // Command-path REVOKED pins current behavior: the cmd path flattens every
   // non-UNREACHABLE failure to ERR_NO_TOKEN (only the recheck path names
@@ -272,16 +289,132 @@ static int CaseRecheckGraceLadder() {  // supporting rows for G-ENF-11/12 bounda
   in.supplier.unreachable_streak = 1;  // 2nd miss
   CheckRow("G-ENF-11", "recheck miss 2/3: hold", in, kHold);
   in.supplier.unreachable_streak = 2;  // 3rd miss: exhausted
-  CheckRow("G-ENF-11", "recheck miss 3/3: stop", in,
-           Block("ERR_ISSUER_UNREACHABLE", false));
+  CheckStop("G-ENF-11", "recheck miss 3/3: stop", in,
+            Block("ERR_ISSUER_UNREACHABLE", true), "stop:lookup_unanswered");
 
   // grace_n=0 at recheck: falls through to the generic failure branch — the
   // current code names it ERR_NO_TOKEN, not ERR_ISSUER_UNREACHABLE (pins
   // current behavior; the AV2 honesty fix covered the command path only).
   in.supplier.permit_grace_n = 0;
   in.supplier.unreachable_streak = 0;
-  CheckRow("G-ENF-11", "recheck grace_n=0: ERR_NO_TOKEN (pins current behavior)", in,
-           Block("ERR_NO_TOKEN", false));
+  CheckStop("G-ENF-11", "recheck grace_n=0: ERR_NO_TOKEN (pins current behavior)", in,
+            Block("ERR_NO_TOKEN", true), "stop:lookup_unanswered");
+  return g_failures - before;
+}
+
+// PAIL-CASE: RecheckStopRecord
+static int CaseRecheckStopRecord() {  // the stop of a held permit leaves one report, with its cause
+  const int before = g_failures;
+  auto held = []() {
+    GateInputs in = BaseGrpc();
+    in.path = GatePath::Recheck;
+    in.hold.active = true;
+    in.hold.chain_id = "chain-1";
+    in.hold.token_id = "tok-1";
+    in.hold.issued_hash = "wh-1";
+    in.hold.not_after_ms = kNow + 30000;
+    return in;
+  };
+
+  // The three situations behind ERR_NO_TOKEN are told apart by the marker.
+  GateInputs in = held();
+  in.token_view.ok = false;
+  in.token_view.status = "NO_TOKEN";
+  CheckStop("STOP-REC", "issuer answers NO_TOKEN", in, Block("ERR_NO_TOKEN", true), "stop:issuer_answered_no_token");
+  in.token_view.status = "ERROR";
+  CheckStop("STOP-REC", "issuer answers ERROR", in, Block("ERR_NO_TOKEN", true), "stop:issuer_answered_error");
+  in = held();
+  in.token_view.chain_id = "chain-2";
+  in.token_view.token_id = "tok-2";
+  CheckStop("STOP-REC", "issuer serves another token", in, Block("ERR_NO_TOKEN", true), "stop:token_replaced");
+
+  // The step's own duration ran out and the timer has not served it yet.
+  in = held();
+  in.step_active = true;
+  in.step_uses_elapsed = true;
+  in.elapsed_now_ms = 5000;
+  in.step_deadline_elapsed_ms = 5000;
+  CheckStop("STOP-REC", "step overrun found at a recheck", in, Block("ERR_CONSTRAINT", true), "path=recheck");
+
+  // A key the applied bundle revoked, and a key the bundle no longer carries: both reported. The issuer
+  // reads the second reason as a forgery and puts this robot — and no other — under a safe stop.
+  in = held();
+  in.hold_key_state = 1;
+  CheckStop("STOP-REC", "held key revoked by the bundle", in, Block("ERR_REVOKED_KEY_ID", true), "path=recheck");
+  in.hold_key_state = 2;
+  CheckStop("STOP-REC", "held key absent from the bundle", in, Block("ERR_UNKNOWN_KEY_ID", true), "path=recheck");
+
+  // A chain this session latched fatal: not reported again (the fatal report is the record).
+  in = held();
+  in.fatal_chains = {"chain-1"};
+  CheckStop("STOP-REC", "fatal-latched chain: not reported", in, Block("ERR_REVOKED", false), "fatal_latched chain:chain-1");
+
+  // The command path stops a held permit too — a command and a recheck look at the same lookup at
+  // the same rate, and whichever comes first ends the permit. Its report then says what the recheck's
+  // would have said: the cause in detail (the held ids are the session's part).
+  in = held();
+  in.path = GatePath::Command;
+  in.token_view.ok = false;
+  in.token_view.status = "NO_TOKEN";
+  CheckStop("STOP-REC", "command: issuer answers NO_TOKEN while a permit is held", in, Block("ERR_NO_TOKEN", true), "stop:issuer_answered_no_token");
+  in.token_view.status = "REVOKED";
+  CheckStop("STOP-REC", "command: issuer answers REVOKED while a permit is held", in, Block("ERR_NO_TOKEN", true), "stop:issuer_answered_revoked");
+  in.token_view.status = "UNREACHABLE";  // grace 0: not graced
+  CheckStop("STOP-REC", "command: lookup unanswered while a permit is held", in, Block("ERR_ISSUER_UNREACHABLE", true), "stop:lookup_unanswered");
+  // With no permit held the command path is as it was: no marker, and the unanswered lookup unreported.
+  in.hold.active = false;
+  CheckStop("STOP-REC", "command: lookup unanswered, no permit: unreported as before", in, Block("ERR_ISSUER_UNREACHABLE", false), "");
+  in.token_view.status = "NO_TOKEN";
+  CheckStop("STOP-REC", "command: NO_TOKEN, no permit: reported without a marker as before", in, Block("ERR_NO_TOKEN", true), "");
+
+  // Clock drift: reported when it stops a held permit, never without one.
+  in = held();
+  in.clock_drift_ms = 501;
+  CheckStop("STOP-REC", "clock drift stops a held permit", in, Block("ERR_CLOCK_DRIFT", true), "path=recheck");
+  in.hold.active = false;
+  CheckStop("STOP-REC", "clock drift with no permit: not reported", in, Block("ERR_CLOCK_DRIFT", false), "path=recheck");
+
+  // The same three stops when a command finds them before the recheck does.
+  in = held();
+  in.path = GatePath::Command;
+  in.clock_drift_ms = 501;
+  CheckStop("STOP-REC", "command: clock drift stops a held permit", in, Block("ERR_CLOCK_DRIFT", true), "path=command");
+  in.hold.active = false;
+  CheckStop("STOP-REC", "command: clock drift with no permit: not reported", in, Block("ERR_CLOCK_DRIFT", false), "path=command");
+  in = held();
+  in.path = GatePath::Command;
+  in.hold_key_state = 1;
+  CheckStop("STOP-REC", "command: held key revoked by the bundle", in, Block("ERR_REVOKED_KEY_ID", true), "path=command");
+  in.hold_key_state = 2;
+  CheckStop("STOP-REC", "command: held key absent from the bundle", in, Block("ERR_UNKNOWN_KEY_ID", true), "path=command");
+  // A command under grace (lookup unanswered, permit held) that is refused ends the permit: reported.
+  in = held();
+  in.path = GatePath::Command;
+  in.token_view.ok = false;
+  in.token_view.status = "UNREACHABLE";
+  in.supplier.permit_grace_n = 3;
+  in.step_active = true;
+  in.step_uses_elapsed = true;
+  in.elapsed_now_ms = 5000;
+  in.step_deadline_elapsed_ms = 5000;
+  CheckStop("STOP-REC", "command under grace: step overrun ends the held permit", in, Block("ERR_CONSTRAINT", true), "step.max_duration_s");
+  // ... and so does a command that grace itself refuses (here: faster than the held permit allows).
+  in = held();
+  in.path = GatePath::Command;
+  in.token_view.ok = false;
+  in.token_view.status = "UNREACHABLE";
+  in.supplier.permit_grace_n = 3;
+  in.hold.max_linear = 0.3;
+  in.hold.max_angular = 1.0;
+  in.command.linear_norm = 0.5;
+  CheckRow("STOP-REC", "command under grace: over the held speed limit ends the held permit", in, Block("ERR_CONSTRAINT", true));
+  in = held();
+  in.path = GatePath::Command;
+  in.token_view.ok = false;
+  in.token_view.status = "UNREACHABLE";
+  in.supplier.permit_grace_n = 3;
+  in.hold.not_after_ms = kNow - 1000;  // the held permit expired during the outage: grace does not apply
+  CheckStop("STOP-REC", "command, lookup unanswered, held permit expired", in, Block("ERR_ISSUER_UNREACHABLE", true), "stop:lookup_unanswered");
   return g_failures - before;
 }
 
@@ -294,6 +427,7 @@ int main() {
     {"WorldChanged", CaseWorldChanged},
     {"StepDeadlinePassed", CaseStepDeadlinePassed},
     {"RecheckGraceLadder", CaseRecheckGraceLadder},
+    {"RecheckStopRecord", CaseRecheckStopRecord},
   };
   int failed = 0;
   for (const auto &c : cases) {

@@ -451,14 +451,15 @@ def main():
     # Readiness is a prerequisite, not a verdict: on hardware the first pose arrives only after the base driver and
     # the encoder observer are up (8.8 s after RIG_UP in one preview.14 evaluation). Starting scene 6 before that
     # recorded "no pose" as a product FAIL. Wait a bounded time; if no pose comes, end as NOT_READY (rc 3).
-    if not SIMULATED:   # the simulated base streams poses from its first tick; only a robot-side source can be late
-        try:
-            L.wait(0, 'a first pose from the base before any scene', 45, event='pose')
-        except AssertionError as ex:
-            RUN.save(RESULTS, completed=True, error='NOT_READY: ' + str(ex))
-            print('RESULT=NOT_READY 0/%d OUT=%s' % (len(RUN.data['expected_scene_ids']), A.out))
-            print('NOT_READY: the base produced no pose within 45 s — wait for the driver/encoders (HARDWARE.md §9) and run again; no scene was judged')
-            return 3
+    # The simulated base is not exempt: a judge started in the same second as the console's ready line read
+    # "no pose" once and passed a minute later (0.2.5 round), so the wait does not depend on the position source.
+    try:
+        L.wait(0, 'a first pose from the base before any scene', 45, event='pose')
+    except AssertionError as ex:
+        RUN.save(RESULTS, completed=True, error='NOT_READY: ' + str(ex))
+        print('RESULT=NOT_READY 0/%d OUT=%s' % (len(RUN.data['expected_scene_ids']), A.out))
+        print('NOT_READY: the base produced no pose within 45 s — wait for the driver/encoders (HARDWARE.md §9) and run again; no scene was judged')
+        return 3
     for s in suite:
         s()
         if CLOCK_FAILED:

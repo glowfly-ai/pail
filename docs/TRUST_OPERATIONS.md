@@ -265,6 +265,12 @@ rules that decision has to follow for the software's checks to mean anything.
   **is not a trust decision**: it removes a copy, it revokes nothing, and the keys it held
   are still trusted until the bundle says otherwise.
 
+- **Retire a key through the revoked list, not by leaving it out.** A robot holding a permit under
+  a key the applied bundle lists as revoked stops with `ERR_REVOKED_KEY_ID`, and that is all. A key
+  that simply disappears from the bundle gives `ERR_UNKNOWN_KEY_ID`, which the Issuer reads as a
+  forgery-class report: each robot holding a permit under that key is put under a safe stop and
+  needs an operator `Unlock` of its own (`spec/API_SURFACES.md` §5.2).
+
 ## 6. Evidence to keep
 
 For each operation: the plan JSON and its digest, the signed candidate and its SHA-256, the

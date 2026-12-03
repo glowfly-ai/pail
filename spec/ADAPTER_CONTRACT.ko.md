@@ -64,6 +64,27 @@ norm)으로 사상해 라이브러리에 묻고 `Outcome` 에 따른다 — **�
 형태: 봉투 거부 `sls.linear_mps=0.3 outside [-,0.2]`; 측정 안 된 이름 `unmeasured:<name>`
 (`ERR_BAD_TOKEN`); 스텝 초과 `step.max_duration_s: clock=<elapsed|wall> now=<ms> deadline=<ms> overrun_ms=<ms>`
 (`ERR_CONSTRAINT`, 기한을 찍은 것과 같은 스텝 시계); 슬롯·스킬 불일치는 말로.
+사유가 `ERR_CONSTRAINT` 이면 `detail` 은 거부한 한도의 이름으로 시작하고 그 뒤에 `=` 또는 `:` 가
+온다. 그 이름은 `GUARDRAILS.tsv` 의 이름이며 바뀌지 않는다. 나머지 문구는 진단용이고 바뀔 수
+있다. ROS 2 게이트의 게이트 상태 메시지(`/pail/gate_state` 의 `detail` 칸)도 같은 문구를 싣는다.
+속도 한도와 스텝 시간을 구분해야 하는 계획기는 먼저 사유를 읽고 그다음 이 이름을 읽는다. 이름
+뒤의 문구는 파싱하지 않는다.
+
+**명령 전에 틱을 부른다.** `pail_gate_command` 는 게이트의 현재 상태로 명령을 판정할 뿐, 기한이 지난 스텝을 끝내지 않는다.
+그 일은 `pail_gate_tick` 이 한다(스텝 타이머가 먼저, 재검사가 그다음). 스텝의 기한이 지난 뒤 어댑터의 다음 틱
+전에 게이트에 닿은 명령은
+`BLOCK` / `ERR_CONSTRAINT` 로 답해지고(`detail` 은 `step.max_duration_s` 로 시작) 보고 대상으로 표시된다.
+그런데 바로 다음 틱이 그 스텝을 정상 완료(`complete:timeout`)로 끝낸다. 그러면 Issuer 에는 제때 끝난 스텝에 대한
+거부가 남는다. 어댑터는
+`pail_gate_command` 직전에 `pail_gate_tick` 을 부르고 틱의 결과를 먼저
+처리해 이를 피한다. 그러면 명령은 끝난 스텝 없이 판정된다(예: Issuer 가 아직 그 토큰을 내주는 동안에는
+`ERR_TOKEN_CONSUMED`).
+Microduck 어댑터는 0.2.6부터 이렇게 하고, ROS 2 게이트 노드는 명령 콜백 안에서 완료를 먼저 처리한다.
+명령 전의 틱은 응답을 받은 조회에만 해당한다. `pail_gate_tick` 은 재검사도 실행하며, Issuer 의 응답이 없는 조회를 본
+재검사는 호출 한 번마다 `permit_grace_n` 을 향해 한 번씩 센다. 조회에 응답이 없는 동안 명령마다 틱을 부르는 어댑터는
+유예를 조회 `permit_grace_n` 번이 아니라 명령 `permit_grace_n` 번 만에 끝낸다. Microduck 어댑터는 마지막 조회가 응답을
+받은 동안에만 명령 전에 틱을 부른다. 응답이 없는 동안에는 틱 루프만 틱을 부르며, 그 시간에 온 명령은 위에 적은 순서를
+그대로 만날 수 있다.
 
 ## 3. 불변조건
 
@@ -130,7 +151,7 @@ I-1 뒤의 배치 규칙: **폴백 경로는 없다.** 어댑터가 죽으면 �
 `NEEDS_FAULT_INJECTION`, `NEEDS_POLICY_VARIANT`, `NEEDS_EXPECT_AUDIT`,
 `NEEDS_SROS2_KEYSTORE`, `NO_SKILL_INGRESS`, `NEEDS_UPSTREAM_BUILTIN_LIST`,
 `NO_HOLD_INGRESS`, `NEEDS_TARGET_EVIDENCE`, `NEEDS_ROBOT_SIDE_PROBE`,
-`NEEDS_ISSUER_SEAM`); SKIP 은 PASS 가 아니고, 아무것도 실행되지 않은 실행은
+`NEEDS_ISSUER_SEAM`, `NOT_IN_THIS_EDITION`); SKIP 은 PASS 가 아니고, 아무것도 실행되지 않은 실행은
 실행이 아니다. 케이스는 같고 리그만 다를 때 — 「에이전트」가 어느 컨테이너인지,
 그 어댑터의 증명 빌드 문자열이 어떤 꼴인지 — 백엔드는 행의 기본 대신 전송 전용
 시나리오 파일을 실행할 수 있다(맵의 `run: <scenario>`). 레퍼런스 어댑터인 ROS 2
@@ -138,7 +159,9 @@ I-1 뒤의 배치 규칙: **폴백 경로는 없다.** 어댑터가 죽으면 �
 어댑터와 에이전트 사이의 **토큰 심**(`pvs-public/runner/adapters/token_seam_server.py`)이
 낸다 — 어댑터는 계속 「자기 이슈어」와 말하고, 바뀌는 것은 어댑터가 *듣는* 것뿐이며
 보고는 전부 실제 이슈어에 닿는다. 리그가 지켜야 할 결과 둘: 어댑터가 보고한 보안
-거부는 이슈어를 **운영자 해제**까지 SAFE_STOP 에 두고(리셋이 운영자처럼 해제한다),
+거부는 그 로봇을 **운영자 해제**까지 이슈어의 SAFE_STOP 에 두고(리셋이 운영자처럼 그 로봇을
+해제한다. 그 동안 끝나는 그 로봇의 단계는 완료로 받지 않고 계획은 끝난다 —
+`spec/COMPLETION_JOURNAL.ko.md`),
 「에이전트 도달 불가」(CA-09)는 어댑터가 실제로 부르는 엔드포인트를 죽인다. 하네스는
 반대 방향으로도 자기를 증명한다 — 같은 리그 앞에 집행하지 않는 어댑터를 세우면
 CA-01 과 CA-05 가 붉어야 한다(2026-09-06 실측). 케이스 id 는 어댑터를 가로질러 한 가지만 뜻한다 — 같은 id 를 다른 기대에 재사용한 리포트는 약한 어댑터를 그리는 것이 아니라 **리포트끼리 비교 불가능하게** 만든다. 적합성 id 가 존재하는 이유가 그것뿐이다.
@@ -345,8 +368,30 @@ MODULE:CLASS --state DIR` 를 실행하면 그 사본으로 이미지를 빌드�
 종료 타이머가 늦어도 허가가 연장되지 않으며, 타이머는 한 번만 스텝을 소비한다.
 시계 측정 실패는 정상 완료가 아니다.
 
+지속시간이 양수인 스텝의 토큰이 먼저 만료되면 그 스텝은 완료되지 않는다. tick의 스텝 결과는
+비어 있고, 그 스텝에 대한 로봇 완료 보고는 무시된다. 허가를 아직 보유하고 있으면 같은 tick의
+재검사 결과가 그 허가에 대해 `BLOCK ERR_EXPIRED`, `report=true`, detail
+`expiry:held_permit_recheck`를 싣는다. 어댑터는 `report=true`인 다른 결과와 똑같이 이 보고를
+보낸다. 이 결과는 한 번만 나온다. 이렇게 끝난 스텝은 그 세션에서 끝난 것이다. 벽시계 보정으로
+같은 토큰이 다시 검증을 통과하면 `ERR_TOKEN_CONSUMED`로 거부되므로, 이 거부가 항상 재사용
+시도를 뜻하지는 않는다.
+
+보유 허가를 멈추는 판정은 어느 호출이 내리든 같은 방식으로 보고된다. tick의 재검사일 수도
+있고, 먼저 도착한 명령일 수도 있다(조회에 내줄 토큰이 없거나, 시계 고장 또는 폐기된 보유 키를
+만난 명령). 그 결과가 `report=true`, 보유했던 허가의 체인과 토큰 이름, 그리고 사유만으로 알 수
+없는 원인을 `detail`에 싣는다(`stop:issuer_answered_no_token`, `stop:issuer_answered_error`,
+`stop:token_replaced`, `stop:issuer_answered_revoked`, `stop:lookup_unanswered`). 이 결과는 한
+번만 나온다. 나중에 판정하는 호출은 보유한 허가가 없다. 어댑터는 `report=true`인 다른 결과와
+똑같이 보낸다. `report=false`인 정지는 하나다: detail이 `fatal_latched …`인 `ERR_REVOKED`(치명 보고가 그 기록이다).
+적용된 묶음에 보유 키가 없으면 `ERR_UNKNOWN_KEY_ID`로 보고되고, 그 로봇은 이슈어에서 안전 정지에 걸린다. 보유 허가를 멈춘 시계 고장은 명령 결과,
+재검사 결과, tick의 스텝 결과 중 먼저 발견한 쪽에서 한 번 보고된다. 그래서 어댑터는 발화한
+스텝 결과뿐 아니라 상태가 실린 스텝 결과도 보낸다. 다음 계획의 토큰과 함께 도착한 명령은 새
+계획으로 허가되며 정지가 아니다. 응답 없는 조회의 보고는 응답하지 않은 상대에게 가므로 실패할
+수 있고, I-5에 따라 실패한 보고는 다음 보고가 성공할 때까지 전달을 닫는다.
+
 토큰 절대 유효기간·안전/증거 검사·기존 드리프트 허용치는 별도로 유지한다.
-지속시간 0은 기존 절대 만료 fallback을 유지한다. C ABI의 `now_ms`는 벽시각이며
+지속시간이 0인 토큰의 스텝에는 기한이 없다. 타이머는 그 스텝을 완료시키지 않고, 토큰이
+만료되면 완료 없이 끝난다. C ABI의 `now_ms`는 벽시각이며
 게이트의 경과시간 시계를 설정하지 않는다. 거부 detail의 `clock=elapsed`와 `clock=wall`은
 서로 다른 시계 영역이다. 공통 게이트와 소비자를 함께 재빌드하며, 발급자·토큰 wire 변경은 없다.
 

@@ -30,7 +30,7 @@
 | `classes` | 예 | `SKILL_VOCAB.tsv` 의 `action_class`, 1개 이상 | v4 토큰 마스크로 굽는다; v5 는 이름을 대조(LLD L15) |
 | `evidence.when` | 예 | `none` / `before` / `at_complete` | 대상 증거를 언제 요구하나. `none` 은 스텝에 `target_object_id` 가 없다 |
 | `evidence.trust` | `when ≠ none` 이면 예 | `policy.yaml` `trust_classes` 의 id | 최저 허용 등급; `evidence.min_trust_class` 보다 낮을 수 없다 |
-| `envelope` | 예(빈 배열 허용) | `GUARDRAILS.tsv` 의 이름 | 이 스킬 호출마다 실리는 한도; 각각 서빙 어댑터의 `measures` 안이어야 한다 |
+| `envelope` | 예(빈 배열 허용) | `GUARDRAILS.tsv` 의 이름 | 이 스킬 호출마다 실리는 한도; 각각 서빙 어댑터의 `measures` 안이어야 한다. 스텝에는 지속시간이 있어야 한다: 행이 `step.max_duration_s`를 나열하지 않으면 계획의 스텝이 직접 밝혀야 하고(`twist.duration_sec`), 없으면 이슈어가 계획을 거부한다 |
 | `feeds` | 예(빈 배열 허용) | `policy.yaml` `preconditions[].id` | 허가를 쥐는 동안 신선해야 하는 상태 피드. SK-5: 게이트가 관측하지 않는 피드(`safety_feed`·`evidence_claim` 밖)는 기동에서 거부; 행에 `evidence_claim` 이 있으면 표적 유무와 무관하게 그 스킬의 모든 v5 허가에 신선한 증거가 조건이 된다; `safety_feed` 는 모든 허가가 이미 가진 바닥이다 |
 | `complete.signal` | 예 | `duration` / `robot_report` / `robot_report+evidence` | 무엇이 스텝을 소비하는가(SK-3) |
 | `safe_state` | 예 | 서빙 어댑터가 `ADAPTERS.tsv` 에 선언한 상태 | 허가가 철회되면 어댑터가 실행하는 것. SK-5: 어댑터는 기동 시 선언을 자기가 실행할 수 있는 집합과 대조한다(Microduck `--safe-state`, 밖이면 거부); ROS 게이트는 `adapter_safe_state` 밖의 상태를 적은 행을 기동에서 거부한다 |
@@ -53,5 +53,6 @@
 이 문서의 필드, Go/C++ 파서, 동봉 예제를 대조한다. 종료코드는 통과 0, 불일치 1,
 전제조건을 확인하지 못함 2다. 다른 검사기나 문서는 필요 없다.
 
-동봉 예제는 `config/skills.diff_drive_amr.yaml`이다. Microduck/Viam 예제는 별도
-어댑터 배포 대상이며 TB3 참조의 필수 입력이 아니다.
+동봉 예제는 `config/skills.diff_drive_amr.yaml`(TurtleBot3)과 `config/skills.viam_base.yaml`(실험 단계인
+gRPC interposer `adapters/grpc_interposer/` 뒤의 바퀴 구동체)이다. Microduck 등재부는 그 예제의
+`examples/microduck/fixtures/` 아래에 있다. 뒤의 둘은 TB3 참조의 필수 입력이 아니다.

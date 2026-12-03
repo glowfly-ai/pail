@@ -33,7 +33,7 @@ One file per robot class: `version: 1`, `robot_class: <SKILL_VOCAB.tsv robot_cla
 | `classes` | yes | `SKILL_VOCAB.tsv` `action_class`, one or more | Baked into the v4 token mask; v5 compares the name |
 | `evidence.when` | yes | `none` / `before` / `at_complete` | When target evidence is required. `none` means the step carries no `target_object_id` |
 | `evidence.trust` | when `when ≠ none` | a `policy.yaml` `trust_classes` id | Lowest acceptable grade; not below `evidence.min_trust_class` |
-| `envelope` | yes (may be empty) | `GUARDRAILS.tsv` names | Bounds carried on each call of this skill; each must be in the serving adapter's `measures` |
+| `envelope` | yes (may be empty) | `GUARDRAILS.tsv` names | Bounds carried on each call of this skill; each must be in the serving adapter's `measures`. A step must end up with a duration: when the row does not list `step.max_duration_s`, the plan step has to state one (`twist.duration_sec`), or the issuer refuses the plan |
 | `feeds` | yes (may be empty) | `policy.yaml` `preconditions[].id` | State feeds that must be fresh while the skill holds a permit. the gate refuses at start a feed it does not observe (`safety_feed`, `evidence_claim`); `evidence_claim` on a row makes fresh evidence a condition of every v5 permit for that skill, target or not; `safety_feed` is the floor every permit already has |
 | `complete.signal` | yes | `duration` / `robot_report` / `robot_report+evidence` | What consumes the step |
 | `safe_state` | yes | a state the serving adapter declares in `ADAPTERS.tsv` | What the adapter executes when the permit is revoked. the adapter checks its declaration against what it can execute at start (Microduck `--safe-state`, refused otherwise); the ROS gate refuses at start a row naming a state outside `adapter_safe_state` |
@@ -57,6 +57,7 @@ Run `python3 spec/tools/spec_skills_check.py` from the public repository root.
 It compares this field table, the Go/C++ parsers and the shipped example, and exits
 0 on success, 1 on mismatch, or 2 when prerequisites cannot be established.
 
-The included example is `config/skills.diff_drive_amr.yaml` (TurtleBot3 primitives).
-Microduck and Viam examples belong to their separate adapter distributions and are
-not prerequisites for the public TB3 reference.
+The included examples are `config/skills.diff_drive_amr.yaml` (TurtleBot3 primitives) and
+`config/skills.viam_base.yaml` (the wheeled base behind the experimental gRPC interposer,
+`adapters/grpc_interposer/`). The Microduck registry ships with its example under
+`examples/microduck/fixtures/`. None of the last two is a prerequisite for the public TB3 reference.

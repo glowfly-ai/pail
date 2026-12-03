@@ -6,6 +6,7 @@ import argparse,json,time,os
 from pathlib import Path
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from geometry_msgs.msg import Twist
 from pail_msgs.msg import Evidence,SafetyState,GateState
 P=argparse.ArgumentParser();P.add_argument('--role',choices=['planner','base','evidence','safety'],required=True)
@@ -17,7 +18,7 @@ def record(event,**kw):
 def control():return json.loads(Path('/control/input.json').read_text())
 class Actor(Node):
  def __init__(self):
-  super().__init__('tb3_reference_'+a.role,start_parameter_services=False)
+  super().__init__('tb3_reference_'+a.role,start_parameter_services=False,parameter_overrides=[Parameter('start_type_description_service',Parameter.Type.BOOL,False)])
   if a.role=='planner':
    self.pub=self.create_publisher(Twist,'/cmd_vel',10);self.create_subscription(GateState,'/pail/gate_state',lambda m:record('gate',state=m.state,reason=m.reason,token=m.active_token_id,seal=m.config_digest),10)
   elif a.role=='base':self.create_subscription(Twist,'/drive_cmd_vel',lambda m:record('drive',x=m.linear.x,z=m.angular.z),10)

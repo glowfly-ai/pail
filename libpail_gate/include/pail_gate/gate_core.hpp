@@ -226,6 +226,11 @@ struct GateDecision {
   bool stop_permit{false};
   bool begin_step{false};
   bool hold_permit{false};    // Recheck grace hold (no publish)
+  // Set on a refusal that is about the permit being held rather than about the command in hand (a
+  // clock fault, a held key the bundle revoked): when a permit is held, this decision ends it and
+  // its report is that permit's stop record, whichever path found it. The session infers the same
+  // for a recheck stop and for a command whose lookup gave no token.
+  bool ends_hold{false};
 };
 
 std::string ClockRefusalDetail(const GateInputs &in);
@@ -244,6 +249,18 @@ GateDecision decide(const GateInputs &in);
 enum class WorldMatch { kMatch, kMismatch, kIndeterminate };
 WorldMatch world_match(const std::string &issued, const std::string &current);
 bool held_expired(int64_t now_ms, int64_t not_after_ms, int64_t clock_skew_ms);
+// The detail of the one decision that reports the expiry of the held permit, found by the recheck
+// (decide_recheck step 2). The session recognises that decision by this value.
+inline constexpr char kDetailHeldPermitExpired[] = "expiry:held_permit_recheck";
+// Why the held permit was stopped (by the recheck, or by a command that decided first), for the
+// stops whose reason code alone does not say it
+// (three different situations answer ERR_NO_TOKEN). The values go into the issuer's record and
+// into adapter logs as they are; they are not changed once released.
+inline constexpr char kDetailStopNoToken[] = "stop:issuer_answered_no_token";
+inline constexpr char kDetailStopIssuerError[] = "stop:issuer_answered_error";
+inline constexpr char kDetailStopRevoked[] = "stop:issuer_answered_revoked";
+inline constexpr char kDetailStopTokenReplaced[] = "stop:token_replaced";
+inline constexpr char kDetailStopUnanswered[] = "stop:lookup_unanswered";
 
 }  // namespace pail_pep_gate
 

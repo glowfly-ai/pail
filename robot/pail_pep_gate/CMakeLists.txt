@@ -184,7 +184,8 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   # 도는 배터리는 전부 같은 소스 집합·같은 정책 픽스처를 필요로 한다. 목록을
   # 갈라 두 벌로 만들면 한쪽이 낡는 자리가 하나 더 생긴다.
   foreach(tb7 gate_evidence gate_profile gate_deadman_seal gate_polclass gate_passthrough
-              gate_step_consume gate_lookup_consume recheck_boundary)
+              gate_step_consume gate_lookup_consume recheck_boundary stop_report_wiring
+              command_step_boundary)
     add_executable(test_${tb7}
       test/test_${tb7}.cpp
       ${TB7_SOURCES}
@@ -224,6 +225,8 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   set_tests_properties(gate_step_consume PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=47")
   set_tests_properties(gate_lookup_consume PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=48")
   set_tests_properties(recheck_boundary PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=49")
+  set_tests_properties(stop_report_wiring PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=50")
+  set_tests_properties(command_step_boundary PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=51")
 endif()
 
 # SD1-1 (§4): deploy profile truth table. Header-only subject — no sodium,
@@ -295,6 +298,12 @@ if(BUILD_TESTING)
   target_include_directories(test_fatal_report_worker BEFORE PRIVATE include ${PAIL_GATE_DIR}/include)
   target_link_libraries(test_fatal_report_worker Threads::Threads)
   add_test(NAME fatal_report_worker COMMAND test_fatal_report_worker)
+  # Stop record: the report of a stop is resent until confirmed, off the executor thread, from a
+  # bounded queue (stop_report_worker.hpp). std-only: no rclcpp, no grpc.
+  add_executable(test_stop_report_worker test/test_stop_report_worker.cpp)
+  target_include_directories(test_stop_report_worker BEFORE PRIVATE include ${PAIL_GATE_DIR}/include)
+  target_link_libraries(test_stop_report_worker Threads::Threads)
+  add_test(NAME stop_report_worker COMMAND test_stop_report_worker)
 
   # implementation contract (C-B8): world_match 3-valued predicate + indeterminate
   # verdicts on both gate paths. std-only: the refusal must not hide behind

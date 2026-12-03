@@ -59,13 +59,13 @@ RUN go mod download all && mkdir -p /licenses/go && go list -m -mod=readonly -f 
     -exec cp {} "/licenses/go/$name/" \;; done
 # Debian 13, the same release as the two build images above: the gate library is linked there and loaded here, and
 # a recipient takes it and pail-duckd out of this image (adapters/microduck/deploy/INSTALL.md names these packages).
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS tooling
+FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 AS tooling
 # zlib1g is named although the base holds it: the security repository publishes a fixed build (CVE-2026-85091) that
 # the pinned base predates, and naming an installed package upgrades exactly that package. No general upgrade runs.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libprotobuf32t64 libsodium23 libyaml-cpp0.8 libudev1 ca-certificates python3 python3-venv \
-    protobuf-compiler openssl zlib1g && rm -rf /var/lib/apt/lists/*
-RUN python3 -m venv /opt/venv
+    libprotobuf32t64 libsodium23 libyaml-cpp0.8 libudev1 ca-certificates \
+    protobuf-compiler openssl zlib1g libc6=2.41-12+deb13u5 libc-bin=2.41-12+deb13u5 && rm -rf /var/lib/apt/lists/*
+RUN /usr/local/bin/python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/pail/lib
 RUN pip install --no-cache-dir grpcio==1.83.0 grpcio-tools==1.83.0 protobuf==7.35.1 pynacl==1.6.0 pyyaml==6.0.2
 COPY --from=core-builder /out/ /usr/local/bin/

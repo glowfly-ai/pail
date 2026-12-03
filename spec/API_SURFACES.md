@@ -308,6 +308,41 @@ The single most important thing on this surface: **the good level is spelled
 `OK`.** Publishing `SAFE` does not mean safe — it is an unrecognised string, so
 it holds the E-STOP latch and blocks new permits.
 
+What a level does to motion depends on whether a step is in progress. A step is in
+progress from the command that was permitted under its token until the step ends.
+The table is for the shipped policy file,
+`preconditions[safety_feed].exempt_in_progress_step: true`:
+
+<!-- behaviour: safety_level -->
+
+| `level` | command of the step in progress | first command of a new step | E-STOP latch |
+| --- | --- | --- | --- |
+| `OK`, fresh | forwarded | permitted | released |
+| `WARN` | forwarded | blocked, `ERR_SAFETY_STALE` | left as it is |
+| `UNSAFE` | stopped, `ESTOP` / `ERR_SAFETY_UNSAFE` | stopped, `ESTOP` / `ERR_SAFETY_UNSAFE` | asserted |
+| `*` (any other string) | forwarded | blocked, `ERR_SAFETY_STALE` | left as it is |
+| no message yet, or the last one older than `freshness_ms` | forwarded | blocked, `ERR_SAFETY_STALE` | left as it is |
+
+So `WARN` does not stop a robot that is already moving under a permitted step: that
+step runs to its end, and the next step is not permitted until the level is `OK`
+again. The refusal of the next step is reported as `ERR_SAFETY_STALE`,
+also when the level is `WARN` and the message is fresh: the reason code covers every
+case in which the safety feed does not say `OK` now. `freshness_ms` is the entry
+`preconditions[safety_feed].freshness_ms` of the policy file (1000 as shipped).
+
+With `exempt_in_progress_step: false` the second column becomes the third: the
+commands of the step in progress are blocked with `ERR_SAFETY_STALE` as well. The
+exemption belongs to the step's own token; another token cannot claim it.
+
+While the E-STOP latch is asserted every command is stopped.
+A later `WARN`, an unrecognised level or a silent feed leaves the latch asserted; a later `OK` releases it.
+When the latch is asserted the gate treats the running plan as ended from that
+moment and reports that to the issuer, so motion after the release needs a new plan.
+
+One check comes before every row of this table: the gate's own clock check. While
+that check fails, the answer to every command is `BLOCK` / `ERR_CLOCK_DRIFT`, also when the E-STOP latch is asserted.
+Nothing is forwarded in either case; the reason code names the clock.
+
 ### 4.3 The E-STOP latch
 
 <!-- vocab: estop_action -->
@@ -456,6 +491,30 @@ replays it and comes back in `LOCKDOWN`. (The service comment in the shipped
 of the same rule.) The development switch that skips the journal replay,
 `PAIL_REPLAY=off`, skips this restore as well; a production start-up refuses
 that switch (rule `S41` in `TRUST_BOUNDARY.md`).
+
+A safe stop has a scope. A report of the forgery class (bad token, tampered, unknown key id,
+incomplete token view, schema) stops the robot the report names; other robots are served as
+before. The stop covers every robot when the report names no robot or a name no `Unlock` could
+carry, when 4096 robots are already stopped, when the issuer could not write its own record, and
+for a stop recorded by a release before 0.2.6. What an `Unlock` does depends on the robot it names:
+
+| the named robot | result | `detail` |
+|---|---|---|
+| is under its own safe stop | that robot alone is released | `unlocked: robot <id> released; issuer state <state>` |
+| is not stopped, and the issuer is in `SAFE_STOP` | the issuer-wide stop is cleared; stopped robots stay stopped | `unlocked: issuer state NORMAL` |
+| is not stopped, the issuer is `NORMAL`, other robots are stopped | refused | names the mismatch |
+| nothing is stopped | accepted, nothing changes | `unlocked: issuer state NORMAL` |
+
+A robot stopped while the issuer is stopped too therefore needs two commands. When robots remain
+stopped after an accepted `Unlock`, the detail ends with `; N robot(s) still under a safe stop`.
+No RPC lists the stopped robots: the journal does (`SAFE_STOP` records with `scope: robot`, less
+the `OPERATOR_UNLOCK` records with `unlock_effect: robot`), and a refused plan carries
+`scope=robot` in its denial detail. A stop does not cancel the robot's plan. If its cause is still
+there after the `Unlock` — the plan's tokens are signed under a key the robot no longer trusts, or
+robot and issuer disagree on the token schema — the next command is reported again and the robot
+is stopped again: cancel the plan or repair the cause first. Stops are journal records and are
+restored at a restart when the record could be written. An issuer older than 0.2.6 reading a newer
+journal treats a robot's stop as a stop of every robot.
 
 <!-- vocab: unlock -->
 

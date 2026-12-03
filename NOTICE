@@ -35,7 +35,16 @@ contents; this source notice is not a substitute for those notices.
   - Go: google.golang.org/grpc, google.golang.org/protobuf, golang.org/x/*
     (BSD-3-Clause and Apache-2.0)
   - C++/ROS 2: rclcpp, geometry_msgs and the ROS 2 Humble runtime (Apache-2.0)
+  - Go, gRPC interposer only (adapters/grpc_interposer): go.viam.com/api
+    (Apache-2.0), google.golang.org/grpc, google.golang.org/protobuf,
+    gopkg.in/yaml.v3 (MIT and Apache-2.0) and their indirect dependencies
   - Base-image distribution packages, under their respective licenses
 
-The exact dependency versions are declared in cloud/go.mod, cloud/go.sum and
+The exact dependency versions are declared in cloud/go.mod, cloud/go.sum,
+adapters/grpc_interposer/go.mod, adapters/grpc_interposer/go.sum and
 package.xml files in the public tree.
+
+viam-server, the robot server the interposer's conformance rig talks to, is
+licensed under AGPL-3.0. It is not included in this distribution and is not
+linked into any PAIL binary; the rig downloads it from its publisher and runs
+it as a separate process.

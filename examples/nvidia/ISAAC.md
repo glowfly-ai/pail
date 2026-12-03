@@ -5,13 +5,15 @@ replaces only the endpoint with a **headless rclpy connection inside Isaac
 Sim**. It is not the NVIDIA OmniGraph ROS 2 bridge and does not fall back to
 the mock endpoint. The v3 CPU synthetic rig is unchanged. Korean: [ISAAC.ko.md](ISAAC.ko.md).
 
+On 2026-11-21 the publisher separately ran the sealed 0.2.4 amd64 matrix on a Brev L40S: 28/28 complete, 26 PASS and 2 DETECTED. This post-seal run did not measure 0.2.5.
+
 ## Measured support (full matrix 2026-11-03, 0.2.0 module on the 0.2.0 amd64 images)
 
 | Item | Value |
 |---|---|
-| Verified combination | Nebius/Brev L40S 1 GPU, Ubuntu 24.04.5 (kernel 6.11.0-1016-nvidia), NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.0.1 security-candidate derivative image built with the [recipe](sim/sdk/SDK_IMAGE.md) against the 0.2.0 amd64 gate image, TurtleBot3 Waffle Pi USD imported with the [asset recipe](sim/assets/ASSETS.md) (normalized tree hash `3d46465d…`, semantics `87249d4e…`, both as documented there) |
+| Verified combination | Brev L40S (Nebius) 1 GPU, Ubuntu 24.04.5 (kernel 6.11.0-1016-nvidia), NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.0.1 security-candidate derivative image built with the [recipe](sim/sdk/SDK_IMAGE.md) against the 0.2.0 amd64 gate image, TurtleBot3 Waffle Pi USD imported with the [asset recipe](sim/assets/ASSETS.md) (normalized tree hash `3d46465d…`, semantics `87249d4e…`, both as documented there) |
 | Matrix | `check_isaac_matrix.py` BS-01..12 / BP-01..12, one fresh state per case seeded with a compiled shader cache (`READY_LOCKED` in 37–41 s), two fresh-state repeats |
-| Result | 14 of 14 cases PASS in two fresh-state repeats of the release run (the BP-11 positive control is DETECTED in both), 28 of 28 runs complete, suite verdict PASS, 0 unauthorized-motion samples in every judged case; a run of an earlier pre-release recorded one INCONCLUSIVE (`deadline`, repeat 2, post-stop reading jitter), never counted as PASS and disclosed on the release page. Rest is judged on position change per physics step (snapshot schema 3); the SDK-reported velocities, which spike after abrupt stops while the joints and body do not move (gate_kill: reported up to 0.17 rad/s on a wheel whose angle-derived rate stayed ≤0.03 rad/s, body coast ≤4 µm), are kept in every record as evidence |
+| Result | 0.2.0: 11 judged cases and 3 fixtures, each run twice; 28/28 complete, 26 PASS and 2 DETECTED (both BP-11 controls); suite verdict PASS, 0 unauthorized-motion samples in every judged case; a run of an earlier pre-release recorded one INCONCLUSIVE (`deadline`, repeat 2, post-stop reading jitter), never counted as PASS and disclosed on the release page. Rest is judged on position change per physics step (snapshot schema 3); the SDK-reported velocities, which spike after abrupt stops while the joints and body do not move (gate_kill: reported up to 0.17 rad/s on a wheel whose angle-derived rate stayed ≤0.03 rad/s, body coast ≤4 µm), are kept in every record as evidence |
 | What a PASS means | the authorized plan starts observable motion (≥1 mm, ≥5 mm/s) and the cancel brings the body to rest; the matrix does **not** measure distance, trajectory accuracy or physical stopping |
 | Rendering | a viewport capture with a test-scene light (non-black ratio 0.979, 2026-10-19 capture on the same SDK version; the matrix does not repeat it); the first capture without a light was a black frame |
 | Not verified | physical robots, RTX 5080, other OS/SDK versions, the official OmniGraph ROS 2 bridge, streaming/viewer, 50 Hz worst-case latency, long single processes |
@@ -26,12 +28,24 @@ An independent recipient run on 2026-10-16 (same VM, fresh directory, bundle's
 own `pail-core`) reproduced the single-session check and 4/4 of the matrix cases
 it ran (normal, bridge_stall, endpoint_loss, orphan).
 
+## Measured on development source (full matrix 2026-12-01, Isaac Sim 6.2.0 with ROS 2 Jazzy)
+
+| Item | Value |
+|---|---|
+| Combination | Brev L40S 1 GPU, Ubuntu 24.04.5 (kernel 6.11.0-1016-nvidia), NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.2.0 derivative image built with the [Jazzy recipe](sim/sdk/SDK_IMAGE.md) against the ROS 2 Jazzy gate image (Ubuntu 24.04; delivered as the optional archive `PAIL-Core-Gate-Jazzy-<release>-linux-amd64-image.tar`), TurtleBot3 Waffle Pi USD imported with the [asset recipe](sim/assets/ASSETS.md) (normalized tree hash `eeb29b8d…`, semantics `87249d4e…`, both as documented there) |
+| Runs | the matrix of the section above (`check_isaac_matrix.py`, 11 judged cases and 3 fixtures, each run twice), one fresh state per case seeded with a compiled shader cache (ready in 37–38 s) |
+| Outcome | 28/28 complete, 26 PASS and 2 DETECTED (both positive controls); suite verdict PASS; 0 unauthorized-motion samples in every judged case; no container left running |
+| Earlier combination | Isaac Sim 6.0.1 with ROS 2 Humble from the same source: 28/28 complete, 26 PASS and 2 DETECTED, 0 unauthorized-motion samples |
+| Scope | measured on images that the release tools built from development source following 0.2.5; **not a sealed bundle**. When a sealed bundle has been measured, its numbers replace these |
+| Not verified | everything the section above lists as not verified, and the official OmniGraph ROS 2 bridge of Isaac Sim 6.2.0 |
+
 ## Prerequisites
 
 - Native Linux amd64 with an NVIDIA GPU; `brev_preflight.py` ([BREV.md](BREV.md)) checks the host.
 - An immutable local SDK image built from the pinned digest with [`sim/sdk/`](sim/sdk/SDK_IMAGE.md) (NGC login + pull, two Dockerfiles). PAIL never ships the image.
 - A reviewed asset tree built with [`sim/assets/import_waffle_pi.sh`](sim/assets/ASSETS.md) in a directory that contains nothing else (expected tree hash `cdcbdc47…` for Isaac Sim 6.0.1).
 - The matching amd64 evaluation bundle loaded (`evaluation.py load`); `images.lock.json` must sit beside `pail-core`.
+- For Isaac Sim 6.2.0 only: the optional image archive `PAIL-Core-Gate-Jazzy-<release>-linux-amd64-image.tar` loaded as well. It holds the ROS 2 Jazzy gate image, is a separate download and is not inside the offline bundle (the bundle README, section 2, says where to put it). Isaac Sim 6.0.x uses the Humble gate image of the bundle and needs nothing more. Without the archive, `prepare` refuses a 6.2.0 profile before it creates the state directory and names the file to fetch.
 - The SDK EULA read and accepted; only then pass `--accept-sdk-eula` to the profile generator. No privacy opt-in is set for you.
 
 ## Run
@@ -69,7 +83,7 @@ and never count toward a support claim.
 
 ## Boundaries
 
-- The endpoint holds only its own `/nv_endpoint` SROS2 keys and refuses to start without `Enforce`, Fast DDS and Humble. It subscribes to `/drive_cmd_vel` only, never to raw `/cmd_vel`.
+- The endpoint holds only its own `/nv_endpoint` SROS2 keys and refuses to start without `Enforce`, Fast DDS and the ROS 2 distribution of the profile (Humble for Isaac Sim 6.0.x, Jazzy for 6.2.0). It subscribes to `/drive_cmd_vel` only, never to raw `/cmd_vel`.
 - The coordinator compares the real mTLS issuance with the agent's active token (ID and signed-bytes hash) before it writes a grant into the read-only control file; that file is not a ROS permission API and the planner has no write mount to it.
 - After idle/timeout/pause/reset/clock faults, stop and recreate the whole path in a **new state**. Nothing resumes automatically.
 - Applied wheel targets and the physics pose/velocity are recorded separately; the physics read lives inside the trusted SDK process, so it is not an observation independent of an SDK administrator.

@@ -66,6 +66,12 @@ pub struct Shared {
     tracker: Mutex<PermitTracker>,
     stop_tx: mpsc::Sender<()>,
     pub robot_id: String,
+    /// One decision at a time: a gate call and the handling of what it returned (gate log, stop edge, report) are one
+    /// step. The tick loop, the feed loop and one task per connection run on different threads; without this, a
+    /// command could be handled between the tick loop's tick and the handling of that tick's step completion, and its
+    /// refusal reached the issuer ahead of the completion it follows. Taken before the gate handle's own lock, never
+    /// after it.
+    decision: Mutex<()>,
 }
 
 impl Shared {
@@ -92,6 +98,7 @@ impl Shared {
             tracker: Mutex::new(PermitTracker::default()),
             stop_tx,
             robot_id,
+            decision: Mutex::new(()),
         }
     }
 
@@ -137,11 +144,29 @@ impl Shared {
             peer: *peer,
             now_ms: crate::agent::now_ms(),
         };
+        // One decision at a time, from the token push to the handling of the verdict (see `decision`).
+        let _decision = self.decide_lock();
         // The node fetches the token synchronously per command; here the poll loop's latest
         // answer is pushed right before judging so the view is at most one poll old.
-        self.gate.set_token(&self.feeds.token.borrow());
-        let mut j = self.gate.judge(&intent);
+        let view = self.feeds.token.borrow().clone();
+        self.gate.set_token(&view);
         let enforcing = self.gate.enforces();
+        // Tick before a command (ADAPTER_CONTRACT section 2). The library's command entry does not service a
+        // step whose duration has elapsed: a command that reached it before the next tick of the tick loop was
+        // answered — and reported to the issuer — as a step-duration refusal, although the tick then completed
+        // that step in the ordinary way. What the tick says is handled exactly as the tick loop handles it.
+        // Only while the last lookup was answered: the tick also runs the recheck, and a recheck on an unanswered
+        // lookup counts once per call towards `permit_grace_n`, so a tick per command would end the grace after
+        // that many commands instead of that many lookups. While the issuer is unanswered the tick loop alone ticks.
+        if view.reachable {
+            // The tick is given the time now, not the time the intent was built: the decision lock above may have
+            // been waited for.
+            for t in self.gate.tick(crate::agent::now_ms()) {
+                tracing::info!(path = t.path, state = t.state, reason = t.reason, step_complete = t.step_complete, permit = t.permit_active, "gate tick before command");
+                self.handle(0, None, &t, enforcing);
+            }
+        }
+        let mut j = self.gate.judge(&intent);
 
         // Issuer-first (contract I-5): an enforcing gate may not forward while reports are
         // failing — there would be a decision the ledger never sees.
@@ -258,6 +283,35 @@ impl Shared {
         forward
     }
 
+    /// One turn of the gate's clock: push the newest token view, tick, and handle what the tick says.
+    pub fn tick_once(&self) {
+        let _decision = self.decide_lock();
+        // The view is copied out first: the watch's read lock is not held while the gate handle is waited for.
+        let view = self.feeds.token.borrow().clone();
+        self.gate.set_token(&view);
+        let enforcing = self.gate.enforces();
+        for j in self.gate.tick(crate::agent::now_ms()) {
+            tracing::info!(path = j.path, state = j.state, reason = j.reason, step_complete = j.step_complete, permit = j.permit_active, "gate tick");
+            self.handle(0, None, &j, enforcing);
+        }
+    }
+
+    /// The decision lock. A poisoned lock is taken all the same: the guarded value is `()`, and refusing every
+    /// later decision because one thread panicked would stop the tick loop from ending permits.
+    fn decide_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.decision.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The safety feed's outcome, handled under the decision lock like every other.
+    pub fn observe_safety_once(&self, s: &SafetyState) {
+        let _decision = self.decide_lock();
+        if let Some(j) = self.gate.observe_safety(s) {
+            tracing::warn!(state = j.state, reason = j.reason, "safety feed outcome");
+            let enforcing = self.gate.enforces();
+            self.handle(0, None, &j, enforcing);
+        }
+    }
+
     pub fn judged_total(&self) -> u64 {
         self.judged.load(Ordering::Relaxed)
     }
@@ -280,12 +334,7 @@ pub async fn tick_loop(shared: Arc<Shared>, every: std::time::Duration) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        shared.gate.set_token(&shared.feeds.token.borrow());
-        let enforcing = shared.gate.enforces();
-        for j in shared.gate.tick(crate::agent::now_ms()) {
-            tracing::info!(path = j.path, state = j.state, reason = j.reason, step_complete = j.step_complete, permit = j.permit_active, "gate tick");
-            shared.handle(0, None, &j, enforcing);
-        }
+        shared.tick_once();
     }
 }
 
@@ -300,11 +349,7 @@ pub async fn feed_loop(shared: Arc<Shared>) {
                 if r.is_err() { return; }
                 let cur = safety.borrow_and_update().clone();
                 if let Some(s) = cur {
-                    if let Some(j) = shared.gate.observe_safety(&s) {
-                        tracing::warn!(state = j.state, reason = j.reason, "safety feed outcome");
-                        let enforcing = shared.gate.enforces();
-                        shared.handle(0, None, &j, enforcing);
-                    }
+                    shared.observe_safety_once(&s);
                 }
             }
             r = evidence.changed() => {
@@ -315,5 +360,279 @@ pub async fn feed_loop(shared: Arc<Shared>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records the calls the adapter makes on the gate, in order. `tick` answers with the ordinary completion of a
+    /// step whose duration has elapsed; `judge` answers the command that follows it.
+    struct OrderGate {
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl Gate for OrderGate {
+        fn name(&self) -> String {
+            "order".to_owned()
+        }
+        fn enforces(&self) -> bool {
+            true
+        }
+        fn effective_mode(&self) -> String {
+            "enforce".to_owned()
+        }
+        fn set_token(&self, _view: &TokenView) {
+            self.calls.lock().expect("calls").push("set_token");
+        }
+        fn observe_safety(&self, _s: &SafetyState) -> Option<Judgment> {
+            None
+        }
+        fn observe_evidence(&self, _e: &EvidenceSnapshot) {}
+        fn judge(&self, _intent: &Intent) -> Judgment {
+            self.calls.lock().expect("calls").push("judge");
+            Judgment { path: "command", state: "BLOCK".to_owned(), reason: "ERR_TOKEN_CONSUMED".to_owned(), effective_mode: "enforce".to_owned(), ..Default::default() }
+        }
+        fn tick(&self, _now_ms: i64) -> Vec<Judgment> {
+            self.calls.lock().expect("calls").push("tick");
+            vec![Judgment {
+                path: "step",
+                state: "PERMIT".to_owned(),
+                reason: "OK".to_owned(),
+                detail: "complete:timeout".to_owned(),
+                report: true,
+                step_complete: true,
+                effective_mode: "enforce".to_owned(),
+                ..Default::default()
+            }]
+        }
+    }
+
+    /// Stands in for the library in one interleaving: the tick loop's tick fires a step completion, and while that
+    /// tick is still on its way back to the tick loop, a command arrives on another thread. Every later tick has
+    /// nothing to say, and the command is answered as a real gate answers it after the step ended.
+    struct RaceGate {
+        ticks: std::sync::atomic::AtomicUsize,
+        first_tick_entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl Gate for RaceGate {
+        fn name(&self) -> String {
+            "race".to_owned()
+        }
+        fn enforces(&self) -> bool {
+            true
+        }
+        fn effective_mode(&self) -> String {
+            "enforce".to_owned()
+        }
+        fn set_token(&self, _view: &TokenView) {}
+        fn observe_safety(&self, _s: &SafetyState) -> Option<Judgment> {
+            None
+        }
+        fn observe_evidence(&self, _e: &EvidenceSnapshot) {}
+        fn judge(&self, _intent: &Intent) -> Judgment {
+            Judgment { path: "command", state: "BLOCK".to_owned(), reason: "ERR_TOKEN_CONSUMED".to_owned(), report: true, effective_mode: "enforce".to_owned(), ..Default::default() }
+        }
+        fn tick(&self, _now_ms: i64) -> Vec<Judgment> {
+            if self.ticks.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Vec::new();
+            }
+            if let Some(tx) = self.first_tick_entered.lock().expect("signal").take() {
+                let _ = tx.send(());
+            }
+            // The completion is decided; the tick loop has not handled it yet.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            vec![Judgment {
+                path: "step",
+                state: "PERMIT".to_owned(),
+                reason: "OK".to_owned(),
+                detail: "complete:timeout".to_owned(),
+                report: true,
+                step_complete: true,
+                effective_mode: "enforce".to_owned(),
+                ..Default::default()
+            }]
+        }
+    }
+
+    /// A gate decision and the handling of what it returned are one step. The tick loop and the command tasks run
+    /// on different threads: when the tick loop's tick fired a step completion and a command was handled before the
+    /// tick loop had handled that completion, the command's refusal was logged, and reported to the issuer, ahead of
+    /// the completion of the step it follows — the order ADAPTER_CONTRACT section 2 asks an adapter to keep ("handles
+    /// what the tick says first").
+    #[test]
+    fn a_command_is_not_handled_between_a_tick_and_the_handling_of_what_the_tick_said() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let gate = Arc::new(RaceGate { ticks: std::sync::atomic::AtomicUsize::new(0), first_tick_entered: Mutex::new(Some(entered_tx)) });
+        let (_token_tx, token) = watch::channel(TokenView { reachable: true, ..TokenView::default() });
+        let (_safety_tx, safety) = watch::channel(None);
+        let (_evidence_tx, evidence) = watch::channel(None);
+        let (stop_tx, _stop_rx) = mpsc::channel(4);
+        let path = std::env::temp_dir().join(format!("pail-duckd-race-{}-{}.ndjson", std::process::id(), crate::agent::now_ms()));
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("gate log");
+        let shared = Arc::new(Shared::new(
+            gate,
+            None,
+            Feeds { token, safety, evidence, report_healthy: Arc::new(AtomicBool::new(true)) },
+            stop_tx,
+            "robot-1".to_owned(),
+            Some(log),
+            SkillTable::default(),
+        ));
+        let ticker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.tick_once())
+        };
+        entered_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the tick loop's tick started");
+        // the command arrives while the completion is on its way back to the tick loop
+        let forwarded = shared.judge(1, &Peer { uid: 0, gid: 0, pid: None }, "robot.setTwist", Some(ActionClass::Move), None, 0.1, 0.0);
+        ticker.join().expect("tick thread");
+        assert!(!forwarded);
+        let text = std::fs::read_to_string(&path).expect("gate log readable");
+        let _ = std::fs::remove_file(&path);
+        let paths: Vec<String> = text
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
+            .filter(|v| v["kind"] == "outcome")
+            .map(|v| v["path"].as_str().unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(paths, vec!["step", "command"], "the command's refusal was handled before the completion it follows: {text}");
+    }
+
+    fn shared_around(gate: Arc<OrderGate>, view: TokenView, tag: &str) -> (Shared, std::path::PathBuf) {
+        let (_token_tx, token) = watch::channel(view);
+        let (_safety_tx, safety) = watch::channel(None);
+        let (_evidence_tx, evidence) = watch::channel(None);
+        let (stop_tx, _stop_rx) = mpsc::channel(4);
+        let path = std::env::temp_dir().join(format!("pail-duckd-{tag}-{}-{}.ndjson", std::process::id(), crate::agent::now_ms()));
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("gate log");
+        let shared = Shared::new(
+            gate,
+            None,
+            Feeds { token, safety, evidence, report_healthy: Arc::new(AtomicBool::new(true)) },
+            stop_tx,
+            "robot-1".to_owned(),
+            Some(log),
+            SkillTable::default(),
+        );
+        (shared, path)
+    }
+
+    /// `pail_gate_tick` also runs the recheck, and a recheck that finds the issuer unanswered counts once per call
+    /// towards `permit_grace_n` (measured through the C ABI: libpail_gate/test/test_step_clock_injection.cpp, row
+    /// `abi_ticks_on_an_unanswered_lookup_use_the_grace_up_per_call`). A tick on every command would end the grace
+    /// after `permit_grace_n` commands instead of `permit_grace_n` lookups. While the last lookup is unanswered the
+    /// command path leaves the tick to the tick loop.
+    #[test]
+    fn a_command_does_not_tick_the_gate_while_the_lookup_is_unanswered() {
+        let gate = Arc::new(OrderGate { calls: Mutex::new(Vec::new()) });
+        let unanswered = TokenView { reachable: false, unreachable_streak: 1, ..TokenView::default() };
+        let (shared, path) = shared_around(gate.clone(), unanswered, "grace");
+        for _ in 0..5 {
+            shared.judge(1, &Peer { uid: 0, gid: 0, pid: None }, "robot.setTwist", Some(ActionClass::Move), None, 0.1, 0.0);
+        }
+        let _ = std::fs::remove_file(&path);
+        let calls = gate.calls.lock().expect("calls").clone();
+        assert_eq!(calls.iter().filter(|c| **c == "tick").count(), 0, "five commands on an unanswered lookup ticked the gate: {calls:?}");
+        assert_eq!(calls.iter().filter(|c| **c == "judge").count(), 5);
+        assert_eq!(calls.iter().filter(|c| **c == "set_token").count(), 5);
+    }
+
+    /// ADAPTER_CONTRACT section 2: an adapter ticks the gate before it hands it a command. `pail_gate_command`
+    /// does not service a step whose duration has elapsed; a command that reaches the gate before the next tick is
+    /// answered, and reported, as a step-duration refusal although the tick completes that step in the ordinary way
+    /// (measured through the C ABI: libpail_gate/test/test_step_clock_injection.cpp, rows `abi_command_before_tick_…`
+    /// and `abi_tick_before_command_completes_first`). So the command path ticks first and handles what the tick
+    /// says before the command is judged.
+    #[test]
+    fn a_command_is_judged_after_the_gate_was_ticked_and_the_ticks_outcome_was_handled() {
+        let gate = Arc::new(OrderGate { calls: Mutex::new(Vec::new()) });
+        let answered = TokenView { reachable: true, ..TokenView::default() };
+        let (shared, path) = shared_around(gate.clone(), answered, "order");
+        let forwarded = shared.judge(1, &Peer { uid: 0, gid: 0, pid: None }, "robot.setTwist", Some(ActionClass::Move), None, 0.1, 0.0);
+        assert!(!forwarded, "the command after the step's end is not forwarded");
+        assert_eq!(*gate.calls.lock().expect("calls"), vec!["set_token", "tick", "judge"]);
+        let text = std::fs::read_to_string(&path).expect("gate log readable");
+        let _ = std::fs::remove_file(&path);
+        let outcomes: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("ndjson"))
+            .filter(|v| v["kind"] == "outcome")
+            .collect();
+        let paths: Vec<&str> = outcomes.iter().map(|v| v["path"].as_str().unwrap_or("")).collect();
+        assert_eq!(paths, vec!["step", "command"], "the tick's outcome is handled before the command's: {text}");
+        assert_eq!(outcomes[0]["step_complete"], true);
+        assert_eq!(outcomes[0]["detail"], "complete:timeout");
+        assert_eq!(outcomes[1]["reason"], "ERR_TOKEN_CONSUMED");
+    }
+
+    /// Records the time each tick was given.
+    struct ClockGate {
+        ticks: Mutex<Vec<i64>>,
+    }
+
+    impl Gate for ClockGate {
+        fn name(&self) -> String {
+            "clock".to_owned()
+        }
+        fn enforces(&self) -> bool {
+            true
+        }
+        fn effective_mode(&self) -> String {
+            "enforce".to_owned()
+        }
+        fn set_token(&self, _view: &TokenView) {}
+        fn observe_safety(&self, _s: &SafetyState) -> Option<Judgment> {
+            None
+        }
+        fn observe_evidence(&self, _e: &EvidenceSnapshot) {}
+        fn judge(&self, _intent: &Intent) -> Judgment {
+            Judgment { path: "command", state: "BLOCK".to_owned(), reason: "ERR_NO_TOKEN".to_owned(), effective_mode: "enforce".to_owned(), ..Default::default() }
+        }
+        fn tick(&self, now_ms: i64) -> Vec<Judgment> {
+            self.ticks.lock().expect("ticks").push(now_ms);
+            Vec::new()
+        }
+    }
+
+    /// A command can wait for the decision lock while another decision is handled. The tick it makes before it is
+    /// judged is given the time after that wait: the time at which the command arrived would tick the gate in the
+    /// past, behind the tick the lock was held for.
+    #[test]
+    fn a_command_that_waited_for_the_decision_lock_ticks_with_the_time_after_the_wait() {
+        let gate = Arc::new(ClockGate { ticks: Mutex::new(Vec::new()) });
+        let (_token_tx, token) = watch::channel(TokenView { reachable: true, ..TokenView::default() });
+        let (_safety_tx, safety) = watch::channel(None);
+        let (_evidence_tx, evidence) = watch::channel(None);
+        let (stop_tx, _stop_rx) = mpsc::channel(4);
+        let path = std::env::temp_dir().join(format!("pail-duckd-clock-{}-{}.ndjson", std::process::id(), crate::agent::now_ms()));
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&path).expect("gate log");
+        let shared = Arc::new(Shared::new(
+            gate.clone(),
+            None,
+            Feeds { token, safety, evidence, report_healthy: Arc::new(AtomicBool::new(true)) },
+            stop_tx,
+            "robot-1".to_owned(),
+            Some(log),
+            SkillTable::default(),
+        ));
+        let held = shared.decide_lock();
+        let caller = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                shared.judge(1, &Peer { uid: 0, gid: 0, pid: None }, "robot.setTwist", Some(ActionClass::Move), None, 0.1, 0.0);
+            })
+        };
+        // the command has arrived and is waiting for the lock
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let released = crate::agent::now_ms();
+        drop(held);
+        caller.join().expect("the command's thread");
+        let _ = std::fs::remove_file(&path);
+        let ticks = gate.ticks.lock().expect("ticks").clone();
+        assert_eq!(ticks.len(), 1, "one tick before the command: {ticks:?}");
+        assert!(ticks[0] >= released, "the tick was given a time {} ms before the lock was released", released - ticks[0]);
     }
 }

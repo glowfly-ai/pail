@@ -42,13 +42,43 @@ were built before the provenance labels existed, so IDs built from these files
 differ from them by the label layer only; the overlaid bytes are identical (an
 independent rebuild against that pre-release gate reproduced `0825f6ee…`).
 
+## Isaac Sim 6.2.0 with ROS 2 Jazzy
+
+The same two steps, with the 6.2.0 base and the Jazzy gate image of the same release. The Linux amd64 delivery
+carries that image in one optional archive, `PAIL-Core-Gate-Jazzy-<release>-linux-amd64-image.tar`, which is a separate
+download and is not inside the offline bundle. Put it beside the other image archives and run `evaluation.py load`
+(the bundle README, section 2); the image is then present as `pail/core-tb3-gate:<release>-jazzy-amd64`. It is the
+gate recipe `docker/Dockerfile.gate` built on the Jazzy base that `examples/common/ros_distro.py` pins by digest.
+
+The Jazzy gate image is for this Isaac Sim rig only: the TurtleBot3 rigs use the Humble gate image. The
+6.2.0 base is pinned by the digest of its linux/amd64 manifest:
+
+```sh
+cd examples/nvidia/sim/sdk
+docker build --build-arg ISAAC_BASE=nvcr.io/nvidia/isaac-sim@sha256:bcb96e0b87c28ad446a2a6a2f0fdb7d82b9867f18b96a94c796912c61f07337f \
+             -t pail/isaac-sim:6.2.0-readable -f Dockerfile.sdk-readable .
+docker build --build-arg PAIL_GATE_IMAGE=pail/core-tb3-gate:<release>-jazzy-amd64 --build-arg ISAAC_READABLE=pail/isaac-sim:6.2.0-readable \
+             -t pail/isaac-sim:6.2.0-security-candidate -f Dockerfile.sdk-security-jazzy .
+```
+
+Isaac Sim 6.2.0 carries its own internal ROS 2 Jazzy (Fast DDS 2.14.6), again built without DDS security, so
+the overlay is still needed. On Jazzy it copies five more libraries than on Humble (LTTng-UST and its two
+companion libraries, libnuma, libtinyxml2): the Jazzy rmw links them and the SDK image does not carry them.
+Their notices are copied beside the others. The SDK reports itself as `6.2.0`; the build string inside the
+image is a release-candidate string (`6.2.0-rc.14+release…`) although the tag is `6.2.0`.
+
 ## Terms and limits
 
-The overlaid libraries are ROS 2 Humble components under the Apache-2.0 license
-(see the copied `package.xml`/notice files); the rest of the image remains
-under NVIDIA's terms. This derivation was measured on Isaac Sim 6.0.1 amd64
-only; it is not an NVIDIA-supported or certified image and must be rebuilt and
-re-probed for any other SDK version. The endpoint refuses to start when
+The overlaid ROS 2 libraries (Fast DDS, the two `rmw_fastrtps` libraries and
+`tracetools`, of Humble or of Jazzy as the recipe names) are under the
+Apache-2.0 license. The Jazzy recipe also copies LTTng-UST, libnuma and
+TinyXML-2, which are not ROS 2 components and carry their own terms. The
+`package.xml` or `copyright` file of every copied library is in
+`/opt/pail-ros-security-notices` of the derived image; read those for the
+terms. The rest of the image remains under NVIDIA's terms. The Humble recipe
+was measured on Isaac Sim 6.0.1 amd64 and the Jazzy recipe on Isaac Sim 6.2.0
+amd64, each on one host; neither is an NVIDIA-supported or certified image and
+each must be rebuilt and re-probed for any other SDK version. The endpoint refuses to start when
 `ROS_SECURITY_STRATEGY` is not `Enforce`, when the RMW is not
 `rmw_fastrtps_cpp`, or when any of the overlaid libraries is missing. There is
 no non-secure fallback.

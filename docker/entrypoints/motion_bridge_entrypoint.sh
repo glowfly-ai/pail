@@ -7,7 +7,8 @@ set -euo pipefail
 PERMIT_DEADLINE_MS="${PAIL_PERMIT_DEADLINE_MS:-100}"
 
 set +u
-source /opt/ros/humble/setup.bash
+: "${ROS_DISTRO:?ROS_DISTRO is not set in this image}"
+source /opt/ros/${ROS_DISTRO}/setup.bash
 if [ -f /opt/pail_ws/install/local_setup.bash ]; then
   source /opt/pail_ws/install/local_setup.bash
 elif [ -f /opt/pail_ws/install/setup.bash ]; then

@@ -65,7 +65,8 @@ struct SessionOutcome {
   std::string path;             // "command" | "recheck" | "step" | "safety"
   GateDecision decision;        // state/reason/forward/report/step_complete/fatal/hold_permit…
   // Identity the report (and the log) should carry — the verified ids on a verified command
-  // path, the envelope ids otherwise, exactly as the node's apply() picks them.
+  // path, the envelope ids otherwise, exactly as the node's apply() picks them; for the decision
+  // that stops the held permit (stop_record below), the ids of the permit that was held.
   std::string report_chain_id;
   std::string report_token_id;
   bool permit_active{false};
@@ -74,6 +75,10 @@ struct SessionOutcome {
   int unreachable_streak{0};
   std::string effective_mode;   // policy gate_mode, stamped on every outcome (D-S5)
   bool fired{false};            // step path: true only when the deadline actually completed
+  // True on the one outcome that ends a held permit and reports it under that permit's ids (the stop
+  // record): the first decision — a recheck, a command whose lookup gave no token, or a step-timer
+  // clock fault — that stops the permit. A deliverer may queue and resend exactly these.
+  bool stop_record{false};
 };
 
 class GateSession {
@@ -130,14 +135,19 @@ class GateSession {
   SessionOutcome OnCommand(const CommandRequest &cmd, int64_t now_ms = 0);
   // pep_gate_node.cpp on_permit_recheck: build_inputs(Recheck) → decide → apply.
   SessionOutcome OnRecheck(int64_t now_ms = 0);
-  // pep_gate_node.cpp on_step_timer: completes the step at its deadline.
+  // pep_gate_node.cpp on_step_timer: completes the step at its deadline. A step whose token has
+  // expired (now > not_after + clock_skew_ms) is not completed: it ends with nothing reported, its
+  // key marked consumed, and the permit left for the recheck to stop and report. A step with no
+  // duration has no deadline, so the timer never completes it. A clock fault that stops a held
+  // permit is reported on that one call, with the held permit's ids.
   SessionOutcome OnStepTimer(int64_t now_ms = 0);
   // SK-3 : the adapter relays the robot's own "done" for the named skill.
   // Consumes the active step only when the registry row says the signal is
   // `robot_report` (or `robot_report+evidence`, which additionally requires fresh
   // evidence of the step's target at this moment — else BLOCK ERR_NO_EVIDENCE with
   // detail "at_complete", reported, the step kept). A `duration` row, an unknown
-  // skill, no registry, or no active step → nothing published, detail says why.
+  // skill, no registry, no active step, or a step whose token has expired → nothing
+  // published, nothing reported, detail says why.
   SessionOutcome CompleteStep(int64_t now_ms, const std::string &skill);
   // What the registry said about this session's rows (empty when none loaded).
   const std::string &skills_error() const { return skills_error_; }
@@ -230,6 +240,7 @@ class GateSession {
   bool step_active_{false};
   std::string step_chain_id_, step_token_id_, step_consumption_key_;
   int64_t step_deadline_ms_{0};
+  int64_t step_token_not_after_ms_{0};  // bound to this step even after PermitStop
   bool step_uses_elapsed_{false};
   int64_t step_deadline_elapsed_ms_{-1};
   int64_t last_elapsed_ms_{-1};

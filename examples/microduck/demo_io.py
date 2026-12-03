@@ -41,7 +41,7 @@ P.add_argument('--role', choices=['planner', 'observer', 'evidence', 'ledger'], 
 A = P.parse_args()
 OUT = Path('/evidence/runtime') / ('demo-' + A.role + '.jsonl')
 CONTROL = Path('/control/demo.json')
-from raw_retention import ObservationWriter,RotationManager
+from raw_retention import AsyncObservationWriter as ObservationWriter,RotationManager
 RAW_WRITER=ObservationWriter(OUT)
 RAW_MANAGER=RotationManager(OUT.parent).start() if A.role=='observer' else None
 if RAW_MANAGER is not None:

@@ -49,21 +49,21 @@ func newTestGuard(t *testing.T) (*Guard, ed25519.PrivateKey) {
 func TestForgeryTriggersSafeStop(t *testing.T) {
 	g, _ := newTestGuard(t)
 
-	if st, tr := g.OnForgery("ERR_NO_EVIDENCE", "robot-1"); tr || st != StateNormal {
+	if st, tr := g.OnForgery("ERR_NO_EVIDENCE", "robot-1"); tr || st != "" {
 		t.Fatalf("non-forgery reason must not transition: state=%v transitioned=%v", st, tr)
 	}
-	if st, tr := g.OnForgery("ERR_TOKEN_CONSUMED", "robot-1"); tr || st != StateNormal {
+	if st, tr := g.OnForgery("ERR_TOKEN_CONSUMED", "robot-1"); tr || st != "" {
 		t.Fatalf("ERR_TOKEN_CONSUMED must not trip SAFE_STOP: state=%v transitioned=%v", st, tr)
 	}
-	if ok, _ := g.IssuanceAllowed(); !ok {
+	if ok, _ := allowed(g, "robot-1"); !ok {
 		t.Fatal("issuance must be allowed in NORMAL")
 	}
 
 	st, tr := g.OnForgery("ERR_BAD_TOKEN", "robot-1")
-	if !tr || st != StateSafeStop {
+	if !tr || st != StopRobot {
 		t.Fatalf("forgery must transition to SAFE_STOP: state=%v transitioned=%v", st, tr)
 	}
-	if ok, st := g.IssuanceAllowed(); ok || st != StateSafeStop {
+	if ok, st := allowed(g, "robot-1"); ok || st != StateSafeStop {
 		t.Fatalf("issuance must be blocked in SAFE_STOP: allowed=%v state=%v", ok, st)
 	}
 	// second forgery: counter up, no new transition
@@ -87,7 +87,7 @@ func TestUnlockAndReplayRejection(t *testing.T) {
 	if _, err := g.Unlock("robot-1", now, nonce, sig, "op-key-1"); err != nil {
 		t.Fatalf("valid unlock rejected: %v", err)
 	}
-	if ok, _ := g.IssuanceAllowed(); !ok {
+	if ok, _ := allowed(g, "robot-1"); !ok {
 		t.Fatal("issuance must resume after unlock")
 	}
 
@@ -121,7 +121,7 @@ func TestUnlockAndReplayRejection(t *testing.T) {
 		t.Fatalf("empty nonce must be rejected: got %v", err)
 	}
 	// still SAFE_STOP after all the failures
-	if ok, st := g.IssuanceAllowed(); ok || st != StateSafeStop {
+	if ok, st := allowed(g, "robot-1"); ok || st != StateSafeStop {
 		t.Fatalf("failed unlocks must not clear SAFE_STOP: allowed=%v state=%v", ok, st)
 	}
 }
@@ -140,7 +140,7 @@ func TestRevokeIssuerKeyLockdown(t *testing.T) {
 	if err := g.RevokeIssuerKey("dev-key-1", "dev-key-1", now, nonce, sig, "op-key-1"); err != nil {
 		t.Fatalf("valid revoke rejected: %v", err)
 	}
-	if ok, st := g.IssuanceAllowed(); ok || st != StateLockdown {
+	if ok, st := allowed(g, "robot-1"); ok || st != StateLockdown {
 		t.Fatalf("must be LOCKDOWN: allowed=%v state=%v", ok, st)
 	}
 
@@ -334,7 +334,7 @@ func TestRA_IdentifierSeparatorRefusedAtAssembly(t *testing.T) {
 	} else if !errors.Is(err, canon.ErrIdentifierSeparator) {
 		t.Fatalf("거부 사유가 R-A 가 아니다: %v", err)
 	}
-	if ok, st := g.IssuanceAllowed(); ok || st != StateSafeStop {
+	if ok, st := allowed(g, "robot-1"); ok || st != StateSafeStop {
 		t.Fatalf("거부 후에도 SAFE_STOP 이어야 한다: allowed=%v state=%v", ok, st)
 	}
 

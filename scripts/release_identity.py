@@ -7,6 +7,7 @@ release.json schema 2 names three archives of one candidate: `full` (the complet
 `core` (PAIL-Core, Apache-2.0) and `issuer` (PAIL-Issuer, an overlay over core under its own licence file).
 """
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,24 @@ ARTIFACT_KEYS = ('full', 'core', 'issuer')
 # it. The rc form (`x.y.z-rc.<yyyymmdd>.<n>`) belongs to schema 2 and is not accepted here.
 # fullmatch, not match: a trailing space or newline must stay a rejection.
 SCHEMA3_RELEASE = re.compile(r'\d+\.\d+\.\d+(?:-preview\.\d+)?')
+
+
+def optional_archives(release):
+    """File names of the optional image archives of one release: the ROS 2 Jazzy gate of the Linux amd64 delivery.
+
+    These are NOT identity artifacts. release.json keeps naming the four of the Linux ARM64 set; an optional archive is
+    a separate, optional delivery that a bundle is complete without. Its name is made in one place, the role table
+    `examples/common/target_platform.py` of the tree this script belongs to (beside `scripts/` in the public Core,
+    under `oss/` in the development tree), and is read from there so that RELEASE.md cannot spell it another way."""
+    here = Path(__file__).resolve().parents[1]
+    for base in (here, here / 'oss'):
+        path = base / 'examples' / 'common' / 'target_platform.py'
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location('pail_release_identity_target_platform', path)
+            table = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(table)
+            return [row['name'] for arch in table.ARCHITECTURES for row in table.image_archives(release, arch) if row['optional']]
+    raise ValueError('examples/common/target_platform.py is not beside scripts/: the name of the optional image archive cannot be read')
 
 
 def is_final_release(release):
@@ -100,6 +119,10 @@ def block(identity, kind):
                     "the evaluation bootstrap `…-linux-amd64.zip`, the offline bundle `…-linux-amd64-offline.zip`,\n"
                     "the Core runtime images `…-linux-amd64-images.tar` and the Issuer image `…-linux-amd64-image.tar`;\n"
                     "its `images.lock.json` says `amd64` and its VALIDATION names its own image identities.\n"
+                    + ''.join(
+                        # One line per optional archive, so that a document without it differs by exactly that line.
+                        f"The Linux amd64 delivery also has one optional image archive, `{name}`: the ROS 2 Jazzy gate image for the Isaac Sim 6.2.0 example. It is a separate download, not inside the offline bundle, and it is verified and loaded like the other image archives. A TurtleBot3 evaluation does not need it; an Isaac Sim 6.2.0 (Jazzy) profile needs it.\n"
+                        for name in optional_archives(release)) +
                     "Each ZIP and TAR travels with a `.sha256` and a `.manifest.json`. Which set to use is decided by the\n"
                     "Docker daemon's CPU architecture, not by preference (the launcher refuses the other one).\n\n"
                     "Core builds and tests without the Issuer; the gate runs fail-closed until an issuer is present.\n"
@@ -174,7 +197,13 @@ def validate_identity(root):
     if generated_document(doc, identity) != doc:
         raise ValueError('RELEASE.md delivery commands disagree with release.json')
     artifacts = set(re.findall(r'PAIL-[A-Za-z0-9._-]+\.(?:zip|tar)', doc))
-    if artifacts != set(identity['artifacts'].values()):
+    # The four identity names of release.json, and beside them the optional image archives of this release (schema 3
+    # only), each spelled exactly as the role table makes it for this release id. Every one of them has to be named,
+    # and no other name may appear: another release's file, another spelling, a file that does not exist.
+    expected = set(identity['artifacts'].values())
+    if identity['schema_version'] == 3:
+        expected |= set(optional_archives(identity['release_id']))
+    if artifacts != expected:
         raise ValueError('RELEASE.md names a different set of artifact basenames')
     # RELEASE.md points at CHANGELOG.md as the source of this candidate's changes, so the
     # top section has to carry this candidate's name. An external review (2026-09-18) found an

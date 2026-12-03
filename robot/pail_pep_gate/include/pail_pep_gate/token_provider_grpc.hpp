@@ -46,6 +46,12 @@ public:
       const std::string &token_id,const std::string &decision,const std::string &reason_code,
       bool step_complete,bool fatal,const std::string &detail,const std::string &report_id) override;
 
+  bool ReportStop(const std::string &robot_id,const std::string &chain_id,const std::string &token_id,
+      const std::string &reason_code,const std::string &detail,const std::string &report_id,
+      int64_t decided_unix_ms) override;
+  ReportOutcome ReportStopOutcome(const std::string &robot_id,const std::string &chain_id,const std::string &token_id,
+      const std::string &reason_code,const std::string &detail,const std::string &report_id,
+      int64_t decided_unix_ms) override;
   ReportOutcome ReportFatalOutcome(const std::string&,const std::string&,const std::string&,
     const std::string&,const std::string&,const std::string&,const std::string&) override;
 

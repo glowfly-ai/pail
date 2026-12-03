@@ -1,12 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Glowfly Identity Systems Co.,Ltd
 #
-# The fake robot of the Viam rig : viam-server (AGPL-3.0, run as a separate
-# process — nothing of it is linked) with a local config of `fake` components. The AppImage
-# is fetched at build time; the config is mounted at run time.
-FROM ubuntu:22.04
+# The fake robot of the Viam rig: viam-server with a local configuration of `fake` components.
+#
+# viam-server is licensed under AGPL-3.0 and is not part of the PAIL distribution. This recipe is built on the
+# machine that runs the rig: it downloads one pinned release from Viam's distribution address, checks its SHA-256
+# and keeps it in this image only. Nothing of it is linked into a PAIL binary; the rig runs it as a separate
+# process. If you redistribute the image this recipe produces, the terms of AGPL-3.0 apply to it.
+#
+# To move the pin, change the version and both checksums together (hash the two files yourself) and run the rig.
+FROM ubuntu:22.04@sha256:0e0a0fc6d18feda9db1590da249ac93e8d5abfea8f4c3c0c849ce512b5ef8982
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null && rm -rf /var/lib/apt/lists/*
-ARG VIAM_CHANNEL=stable
-RUN arch="$(uname -m)"; curl -fsSL "https://storage.googleapis.com/packages.viam.com/apps/viam-server/viam-server-${VIAM_CHANNEL}-${arch}.AppImage" -o /usr/local/bin/viam-server && chmod +x /usr/local/bin/viam-server
+ARG VIAM_SERVER_VERSION=v1.0.0
+ARG VIAM_SERVER_SHA256_AARCH64=c4af015a641916acebdb593122d29993d6349cce5eed7e577f34ed8ed0f431c6
+ARG VIAM_SERVER_SHA256_X86_64=33db2d15d31a826efc231a443103cd02b9e063fd35dd0196cb3dbd1daa037903
+RUN set -eu; arch="$(uname -m)"; \
+    case "$arch" in \
+      aarch64) want="${VIAM_SERVER_SHA256_AARCH64}" ;; \
+      x86_64) want="${VIAM_SERVER_SHA256_X86_64}" ;; \
+      *) echo "no recorded viam-server checksum for architecture $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://storage.googleapis.com/packages.viam.com/apps/viam-server/viam-server-${VIAM_SERVER_VERSION}-${arch}.AppImage" -o /usr/local/bin/viam-server; \
+    echo "${want}  /usr/local/bin/viam-server" | sha256sum -c -; \
+    chmod +x /usr/local/bin/viam-server
+LABEL org.pail.rig.viam-server-version=${VIAM_SERVER_VERSION}
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/viam-server", "--appimage-extract-and-run", "-config", "/etc/viam/fake.json"]

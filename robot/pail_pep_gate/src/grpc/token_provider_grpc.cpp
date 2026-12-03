@@ -165,9 +165,14 @@ class GrpcTokenProvider::TokenServiceClient {
   bool ReportDecision(const std::string &robot_id, const std::string &chain_id, const std::string &token_id,
                       const std::string &decision, const std::string &reason_code,
                       bool step_complete, bool fatal, const std::string &evidence_provenance,
-                      const std::string &effective_mode, const std::string &detail, const std::string &report_id = {}, bool *terminal = nullptr) {
+                      const std::string &effective_mode, const std::string &detail, const std::string &report_id = {}, bool *terminal = nullptr,
+                      int64_t decided_unix_ms = 0, bool *refused = nullptr) {
     if(terminal)*terminal=false;
+    if(refused)*refused=false;
     pail::token::v1::ReportDecisionRequest req;
+    // Stop record: a resent report keeps the time of the decision (field 12 is delivery metadata,
+    // outside the report digest; the robot agent stamps it only when it is not set).
+    if(decided_unix_ms>0)req.set_decided_unix_ms(decided_unix_ms);
     req.set_detail(detail);  // SK-3: completion signal / block detail
     req.set_robot_id(robot_id);
     req.set_chain_id(chain_id);
@@ -193,7 +198,7 @@ class GrpcTokenProvider::TokenServiceClient {
     if(core){
       req.set_report_id(report_id.empty()?execution_id_+"-"+std::to_string(++report_seq_):report_id);
       req.set_receipt_contract_version(1);
-      try{req.set_report_digest(pail_core_comm::Digest(req));}catch(const std::exception&){return false;}
+      try{req.set_report_digest(pail_core_comm::Digest(req));}catch(const std::exception&){if(refused)*refused=true;return false;}
     }
     pail::token::v1::ReportDecisionResponse resp;
     grpc::ClientContext ctx;
@@ -202,6 +207,13 @@ class GrpcTokenProvider::TokenServiceClient {
     // Confirmed only when the issuer answered and accepted. A transport failure, a
     // deadline, or accepted=false all read as "not confirmed" (H-B2: the caller must
     // not mistake an unanswered report for a delivered one).
+    // The receiver refused this very report as a caller error (bad id or version, digest, robot, or an id
+    // reused with other content): no resend can change that answer. Everything else may be transient.
+    if(!status.ok()&&refused){
+      const std::string &m=status.error_message();
+      for(const char *code:{"CORE_REPORT_ID_OR_VERSION_INVALID","CORE_REPORT_DIGEST_INVALID","CORE_REPORT_ROBOT_MISMATCH","CORE_REPORT_ID_REUSED"})
+        if(m.find(code)!=std::string::npos){*refused=true;break;}
+    }
     if(!status.ok())return false;
     if(!core)return resp.accepted();
     if(!resp.has_receipt())return false;
@@ -286,6 +298,20 @@ bool GrpcTokenProvider::ReportDecisionIdentified(const std::string &robot_id,con
     const std::string &token_id,const std::string &decision,const std::string &reason_code,
     bool step_complete,bool fatal,const std::string &detail,const std::string &report_id){
   return client_->ReportDecision(robot_id,chain_id,token_id,decision,reason_code,step_complete,fatal,evidence_provenance_,effective_mode_,detail,report_id);
+}
+
+bool GrpcTokenProvider::ReportStop(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &reason_code,const std::string &detail,
+    const std::string &report_id,int64_t decided_unix_ms){
+  return client_->ReportDecision(robot_id,chain_id,token_id,"BLOCK",reason_code,false,false,evidence_provenance_,effective_mode_,detail,report_id,nullptr,decided_unix_ms);
+}
+
+ReportOutcome GrpcTokenProvider::ReportStopOutcome(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &reason_code,const std::string &detail,
+    const std::string &report_id,int64_t decided_unix_ms){
+  bool refused=false;
+  const bool ok=client_->ReportDecision(robot_id,chain_id,token_id,"BLOCK",reason_code,false,false,evidence_provenance_,effective_mode_,detail,report_id,nullptr,decided_unix_ms,&refused);
+  return ok?ReportOutcome::Confirmed:(refused?ReportOutcome::TerminalUnconfirmed:ReportOutcome::Retry);
 }
 
 ReportOutcome GrpcTokenProvider::ReportFatalOutcome(const std::string &robot,const std::string &chain,

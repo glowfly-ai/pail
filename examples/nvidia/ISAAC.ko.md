@@ -5,17 +5,28 @@
 
 기존 인가 gate/bridge를 유지하고 endpoint만 Isaac SDK로 교체하는 **headless rclpy 연결**이다. NVIDIA OmniGraph bridge 전체 지원을 의미하지 않는다. SDK 없이 mock으로 fallback하지 않는다. v3 CPU 합성 리그는 그대로 유지된다.
 
+2026-11-21 발행자는 0.2.4 봉인 후 Brev L40S에서 amd64 매트릭스를 별도로 실행했다(28/28 완료, 26 PASS, 2 DETECTED). 0.2.5 실측이 아니다.
+
 ## 측정된 지원 범위 (전체 행렬 2026-11-03, 0.2.0 모듈·0.2.0 amd64 이미지)
 
 | 항목 | 값 |
 |---|---|
-| 검증 조합 | Nebius/Brev L40S 1 GPU, Ubuntu 24.04.5, NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.0.1 security-candidate 파생 이미지(`sim/sdk/` 레시피, 0.2.0 amd64 gate 기준), TurtleBot3 Waffle Pi USD(`sim/assets/` 레시피, 트리 해시 `3d46465d…`) |
+| 검증 조합 | Brev L40S (Nebius) 1 GPU, Ubuntu 24.04.5, NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.0.1 security-candidate 파생 이미지(`sim/sdk/` 레시피, 0.2.0 amd64 gate 기준), TurtleBot3 Waffle Pi USD(`sim/assets/` 레시피, 트리 해시 `3d46465d…`) |
 | 행렬 | `check_isaac_matrix.py` BS-01~12·BP-01~12, 케이스마다 새 상태(캐시 시드, `READY_LOCKED` 37~41 s), 새 상태 반복 2회 |
-| 결과 | 14 케이스 전부 릴리스 실행의 새 상태 반복 2회 PASS(BP-11 양성 대조는 모두 DETECTED), 28/28 완료, suite 판정 PASS, 무허가 이동 샘플 0; 같은 이미지의 이전 시험판의 실행 1회는 INCONCLUSIVE 1건(`deadline`, 반복 2, 정지 후 판독 지터)을 기록했고 PASS 로 세지 않았으며 release 페이지에 공개했다. 정지는 physics step 당 위치 변화로 판정한다(snapshot schema 3). 급정지 뒤 joint·본체가 움직이지 않는데도 튀는 SDK 보고 velocity 는 모든 기록에 증거로 남는다 |
+| 결과 | 0.2.0: 판정 사례 11개와 픽스처 3개를 각 2회 실행해 28/28 완료. 26 PASS, 2 DETECTED(BP-11 양성 대조군 2회), 무허가 이동 샘플 0; 같은 이미지의 이전 시험판의 실행 1회는 INCONCLUSIVE 1건(`deadline`, 반복 2, 정지 후 판독 지터)을 기록했고 PASS 로 세지 않았으며 release 페이지에 공개했다. 정지는 physics step 당 위치 변화로 판정한다(snapshot schema 3). 급정지 뒤 joint·본체가 움직이지 않는데도 튀는 SDK 보고 velocity 는 모든 기록에 증거로 남는다 |
 | 렌더링 | 시험 장면에 DistantLight 를 두고 viewport 캡처(비검정 픽셀 비율 0.979, 2026-10-19 캡처). 조명 없는 첫 캡처는 검은 프레임이었다 |
 | 미검증 | 실물 로봇, RTX 5080, 다른 OS/Sim 버전, 공식 OmniGraph ROS 2 bridge, 스트리밍/viewer, 50 Hz 최악 지연, 장시간 단일 프로세스 |
 
 알려진 한계: 60 Hz endpoint 기록은 분당 약 5 MB, 공식 SDK 이미지의 HEALTHCHECK 는 portable root 이동으로 항상 unhealthy 로 보임(컨트롤러 준비 판정과 무관).
+
+## 개발 소스로 측정한 조합 (전체 행렬 2026-12-01, Isaac Sim 6.2.0 + ROS 2 Jazzy)
+
+| 항목 | 값 |
+|---|---|
+| 조합 | Brev L40S 1 GPU, Ubuntu 24.04.5, NVIDIA 580.173.02, Docker 29.9.2, Isaac Sim 6.2.0 파생 이미지(`sim/sdk/` 의 Jazzy 레시피, ROS 2 Jazzy gate 이미지 기준), TurtleBot3 Waffle Pi USD(`sim/assets/` 레시피, 트리 해시 `eeb29b8d…`) |
+| 결과 | 위 절과 같은 행렬(판정 사례 11개와 픽스처 3개, 각 2회): 28/28 완료, 26 PASS, 2 DETECTED(양성 대조군 2회), 무허가 이동 샘플 0 |
+| 이전 조합 | 같은 소스의 Isaac Sim 6.0.1 + ROS 2 Humble: 28/28 완료, 26 PASS, 2 DETECTED, 무허가 이동 샘플 0 |
+| 범위 | 0.2.5 다음의 개발 소스로 릴리스 도구가 만든 이미지에서 측정했다. 봉인된 꾸러미를 잰 것이 아니다. 봉인된 꾸러미를 측정하면 그 수치로 바꾼다 |
 
 ## 전제
 
@@ -27,6 +38,8 @@
 ## 준비
 
 `make_isaac_profile.py --help`에서 인자를 확인한다. `--image`에는 tag가 아니라 local Docker inspect의 sha256 ID를 주고, 실제 joint 이름·미터를 마이크로미터로 환산한 크기를 사용한다. 예:0.0325m는32500um. 임의 geometry를 다른 로봇에 복사하지 않는다.
+
+Isaac Sim 6.2.0 profile에는 선택 이미지 파일 `PAIL-Core-Gate-Jazzy-<release>-linux-amd64-image.tar`도 적재되어 있어야 한다. 이 파일은 ROS 2 Jazzy 게이트 이미지를 담고 있고, 따로 받는 파일이며 오프라인 꾸러미에는 들어 있지 않다(둘 곳은 꾸러미 README 2절에 있다). Isaac Sim 6.0.x는 꾸러미의 Humble 게이트 이미지를 쓰므로 더 받을 것이 없다. 이 파일 없이 6.2.0 profile로 `prepare`를 실행하면 state 디렉터리를 만들기 전에 거부하고 받아야 할 파일 이름을 알려 준다.
 
 생성된 profile과 새로운 persistent state로 실행한다:
 
@@ -48,7 +61,7 @@ normal/cancel 검사는 실제 수평 pose 변화·속도와 관절/차체 정�
 
 ## 경계
 
-- endpoint는 자기 `/nv_endpoint` SROS2 키만 가진다. `Enforce`, FastDDS, Humble이 아니면 시작을 거부한다. 원시 `/cmd_vel`이 아니라 허가 경로의 `/drive_cmd_vel`만 구독한다.
+- endpoint는 자기 `/nv_endpoint` SROS2 키만 가진다. `Enforce`, FastDDS, 그리고 프로필의 ROS 2 배포판(Isaac Sim 6.0.x는 Humble, 6.2.0은 Jazzy)이 아니면 시작을 거부한다. 원시 `/cmd_vel`이 아니라 허가 경로의 `/drive_cmd_vel`만 구독한다.
 - coordinator가 실제 mTLS 발급 응답과 agent의 active token ID/bytes hash를 비교한 뒤 read-only control에 grant를 전달한다. control은 공개 ROS 권한 API가 아니며 planner에 쓰기 mount를 주지 않는다.
 - 한 실행 상태당 exercise1회다. idle/timeout/pause/reset/clock fault 이후에는 stop하고 **새 state**로 전체 경로를 재생성한다. 자동 재개하지 않는다.
 - 적용 wheel target과 실제 physics pose/velocity를 별도로 기록한다. 외부 ROS monitor는 다른 프로세스지만 physics read는 신뢰된 SDK 프로세스 안이므로 SDK 관리자 침해에 독립적인 관측이라고 주장하지 않는다.

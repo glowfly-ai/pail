@@ -139,6 +139,7 @@ void install_keyring_bundle(const std::string &dir, const unsigned char *issuer_
 class HonestIssuer final : public pail::token::v1::TokenService::Service {
  public:
   std::atomic<bool> delay_attest{false}, attest_inflight{false};
+  std::atomic<int> completions{0};   // step-complete reports received (0.2.6: the command-at-step-end case counts them)
   std::string action_token_bytes;
   std::string signature;
   std::string subgraph_hash;
@@ -161,8 +162,9 @@ class HonestIssuer final : public pail::token::v1::TokenService::Service {
   }
 
   grpc::Status ReportDecision(grpc::ServerContext *,
-                              const pail::token::v1::ReportDecisionRequest *,
+                              const pail::token::v1::ReportDecisionRequest *req,
                               pail::token::v1::ReportDecisionResponse *) override {
+    if (req->step_complete()) completions.fetch_add(1);
     return grpc::Status::OK;
   }
 
@@ -208,6 +210,12 @@ bool spin_until(rclcpp::executors::SingleThreadedExecutor &ex, int timeout_ms, P
 }
 
 }  // namespace
+
+// The node's test seam (its one friend declaration): the private command callback, called directly so that no
+// timer of the gate runs between two commands.
+struct Preview12Probe {
+  static void command(PepGateNode &node, const geometry_msgs::msg::Twist::SharedPtr &msg) { node.on_cmd_vel(msg); }
+};
 
 int main() {
   if (sodium_init() < 0) {
@@ -411,7 +419,94 @@ int main() {
         in2.verify_ok && in2.token_info.consumption_key == expect_key && in2.token_consumed,
         "the same token now reads CONSUMED — the single-use lookup is live");
 
-    ex.remove_node(gate);
+    // -------------------------------------------------------------------
+    // 0.2.6 list item 27, independent review C1 finding 2: a command at a step's end does not ride the ended step.
+    // -------------------------------------------------------------------
+    // The real command callback, a genuinely signed token, the issuer still serving that token. The first command
+    // is permitted and begins the step. The second arrives after the step's deadline and before any turn of the
+    // gate's timers (the gate is no longer spun). It must find the step completed once and must itself be judged
+    // afresh: the token is consumed (decide: ERR_TOKEN_CONSUMED), so nothing is forwarded for it. A decision on the
+    // snapshot taken before the completion would either report a step-duration violation or, with the step flag
+    // cleared, permit and forward on the consumed token.
+    {
+      int forwarded = 0;
+      std::vector<pail_msgs::msg::GateState> states;
+      auto safe_sub = probe->create_subscription<geometry_msgs::msg::Twist>(
+          "/safe_cmd_vel", rclcpp::QoS(10), [&](const geometry_msgs::msg::Twist::SharedPtr) { ++forwarded; });
+      auto state_sub = probe->create_subscription<pail_msgs::msg::GateState>(
+          "/pail/gate_state", 50, [&](const pail_msgs::msg::GateState::SharedPtr m) { states.push_back(*m); });
+      const bool matched = spin_until(ex, 5000, [&]() {
+        return safe_sub->get_publisher_count() >= 1 && state_sub->get_publisher_count() >= 1;
+      });
+
+      // A second token: the first one's key is in the consumed cache.
+      pail::v1::ActionToken tok2 = tok;
+      const int64_t now2 = pail_pep_gate::WallNowMs();
+      tok2.set_token_id("tok-l10-b");
+      tok2.set_step_id("step-2");
+      tok2.set_issued_at_unix_ms(now2);
+      tok2.set_not_before_unix_ms(now2 - 1000);
+      tok2.set_not_after_unix_ms(now2 + 60000);
+      issuer.action_token_bytes = tok2.SerializeAsString();
+      {
+        unsigned char sig[crypto_sign_BYTES];
+        crypto_sign_detached(sig, nullptr,
+                             reinterpret_cast<const unsigned char *>(issuer.action_token_bytes.data()),
+                             issuer.action_token_bytes.size(), isk);
+        issuer.signature.assign(reinterpret_cast<const char *>(sig), sizeof sig);
+      }
+      const std::string key2 = pail_pep_gate::ConsumptionKeyHex(issuer.action_token_bytes);
+
+      // Fresh feeds, collected by the spinning gate while no step is active.
+      {
+        pail_msgs::msg::SafetyState s2;
+        s2.stamp = probe->now(); s2.level = "OK"; s2.source = "L10_HARNESS"; s2.detail = "injected";
+        safety_pub->publish(s2);
+        pail_msgs::msg::Evidence e2;
+        e2.stamp = probe->now(); e2.source = "VISION"; e2.object_id = kObjectId; e2.confidence = 0.97f;
+        evidence_pub->publish(e2);
+        spin_ms(ex, 200);
+      }
+      ex.remove_node(gate);          // from here on no timer of the gate runs
+      spin_ms(ex, 50);
+      states.clear();
+      forwarded = 0;
+      const int completions_before = issuer.completions.load();
+
+      auto msg = std::make_shared<geometry_msgs::msg::Twist>(twist);
+      Preview12Probe::command(*gate, msg);
+      const bool began = gate->test_step_active() && gate->test_step_consumption_key() == key2;
+      std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(kMaxDurationSec * 1000) + 100));
+      Preview12Probe::command(*gate, msg);
+      spin_ms(ex, 500);
+
+      int permits = 0, duration_refusals = 0;
+      for (const auto &st : states) {
+        permits += (st.state == "PERMIT");
+        duration_refusals += (st.detail.rfind("step.max_duration_s", 0) == 0);
+      }
+      std::string last = states.empty() ? "(none)" : states.back().state + "/" + states.back().reason;
+      std::cerr << "  [step-end] matched=" << matched << " began=" << began << " states=" << states.size()
+                << " permits=" << permits << " duration_refusals=" << duration_refusals << " last=" << last
+                << " forwarded=" << forwarded << " completions=" << (issuer.completions.load() - completions_before) << "\n";
+
+      // PAIL-CASE: CommandStepBeganOnSignedToken
+      // Control row: without a permitted first command the rows below say nothing.
+      ROW("CommandStepBeganOnSignedToken", matched && began,
+          "the first command was permitted on the signed token and began the step keyed by it");
+      // PAIL-CASE: CommandAtStepEndCompletesOnce
+      ROW("CommandAtStepEndCompletesOnce",
+          !gate->test_step_active() && gate->test_consumed_contains(key2) &&
+              issuer.completions.load() - completions_before == 1,
+          "the command after the deadline found the step completed exactly once (reported to the issuer)");
+      // PAIL-CASE: CommandAtStepEndIsRefusedAsConsumed
+      ROW("CommandAtStepEndIsRefusedAsConsumed",
+          permits == 1 && duration_refusals == 0 && last == "BLOCK/ERR_TOKEN_CONSUMED",
+          "that command itself is refused as consumed: one PERMIT in all, no step-duration refusal");
+      // PAIL-CASE: CommandAtStepEndForwardsNothing
+      ROW("CommandAtStepEndForwardsNothing", forwarded == 1,
+          "only the first command reached /safe_cmd_vel");
+    }
     ex.remove_node(probe);
     rc = (g_failures == 0) ? 0 : 1;
     if (g_failures) std::printf("test_gate_lookup_consume: %d row(s) FAILED\n", g_failures);

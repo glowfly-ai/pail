@@ -10,6 +10,8 @@ import math
 import sqlite3
 import threading
 import time
+import fcntl
+from raw_retention import active_path, policy as raw_policy, stream_manifest
 import urllib.parse
 import uuid
 
@@ -388,6 +390,8 @@ class History:
         try:
             self.db.executescript('''PRAGMA journal_mode=WAL;
               CREATE TABLE IF NOT EXISTS meta(epoch TEXT);
+              CREATE TABLE IF NOT EXISTS retention(id INTEGER PRIMARY KEY CHECK(id=1),pruned INTEGER NOT NULL);
+              INSERT OR IGNORE INTO retention VALUES(1,0);
               CREATE TABLE IF NOT EXISTS sources(path_key TEXT PRIMARY KEY, identity TEXT, file_id TEXT, seen_size INTEGER);
               CREATE TABLE IF NOT EXISTS source_generations(path_key TEXT, identity TEXT, file_id TEXT, seen_size INTEGER, PRIMARY KEY(path_key,identity));
               CREATE TABLE IF NOT EXISTS origins(file_id TEXT PRIMARY KEY, offset INTEGER NOT NULL);
@@ -398,6 +402,7 @@ class History:
                 payload BLOB NOT NULL, UNIQUE(file_id,offset));''')
             row = self.db.execute('SELECT epoch FROM meta').fetchone()
             self.epoch = row[0] if row else str(uuid.uuid4())
+            self.pruned=self.db.execute('SELECT pruned FROM retention WHERE id=1').fetchone()[0]
             if not row:
                 self.db.execute('INSERT INTO meta VALUES(?)', (self.epoch,))
                 self.db.commit()
@@ -406,6 +411,27 @@ class History:
             raise
         self.complete = False
         self.error = None
+
+    def compact(self,retained_paths=None):
+        """Derived history only; change epoch so old cursors never hide deleted rows."""
+        with self.lock:
+            count=self.db.execute('SELECT count(*) FROM events').fetchone()[0]
+            if not count:raise EventLogError('HISTORY_BUDGET_UNRECLAIMABLE',503)
+            with self.db:
+                self.db.execute('DELETE FROM events WHERE ingest_id IN (SELECT ingest_id FROM events ORDER BY ingest_id LIMIT ?)',(max(1,count//2),))
+                self.pruned+=max(1,count//2)
+                self.db.execute('UPDATE retention SET pruned=? WHERE id=1',(self.pruned,))
+                self.epoch=str(uuid.uuid4());self.db.execute('UPDATE meta SET epoch=?',(self.epoch,))
+                if retained_paths is not None:
+                    keys={hashlib.sha256(str(p.resolve()).encode()).hexdigest() for p in retained_paths}
+                    for table in ('sources','source_generations','archives'):
+                        stale=[(r[0],) for r in self.db.execute('SELECT DISTINCT path_key FROM '+table) if r[0] not in keys]
+                        self.db.executemany('DELETE FROM '+table+' WHERE path_key=?',stale)
+                    self.db.execute('DELETE FROM origins WHERE file_id NOT IN (SELECT file_id FROM sources UNION SELECT file_id FROM source_generations UNION SELECT file_id FROM archives UNION SELECT file_id FROM events)')
+            self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            self.db.execute('VACUUM')
+            self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            self.complete=False
 
     def file_identity(self, path, stat, alias=None):
         key = hashlib.sha256(str(path.resolve()).encode()).hexdigest()
@@ -514,6 +540,9 @@ class Source:
         self.path, self.role = path, role
         from history_pipeline import open_raw_read
         self.stream = open_raw_read(path)
+        if path.parent.parent.name=='streams':
+            try:fcntl.flock(self.stream.fileno(),fcntl.LOCK_SH|fcntl.LOCK_NB)
+            except BaseException:self.stream.close();raise
         stat = os.fstat(self.stream.fileno())
         self.identity = (stat.st_dev, stat.st_ino)
         self.barrier = stat.st_size if initial else 0
@@ -547,11 +576,13 @@ class RuntimeTail:
         directory.mkdir(parents=True,exist_ok=True)
         self._origins=LiveOrigins();self.sources={};self.source_errors={};self.reader_error=None
         for role in self.roles:
-            p=directory/('demo-%s.jsonl'%role)
+            p=active_path(directory,role)
             if p.exists():
                 try:self.sources[role]=Source(p,role,self._origins)
                 except (OSError,ValueError) as e:self.source_errors[role]=type(e).__name__
+        self.storage=StorageCache(directory)
         self.history=HistoryPipeline(directory.parent/'console-history.sqlite3',directory,self.roles,clock_id,History,public_actor,barriers={r:(s.identity,s.barrier) for r,s in self.sources.items()})
+        self.history.storage=self.storage
 
     def health(self):
         return dict(schema_version=1,history=self.history.snapshot(),source_errors=dict(self.source_errors),reader_error=self.reader_error)
@@ -559,7 +590,7 @@ class RuntimeTail:
     def poll(self):
         live=[];dirty=False
         for role in self.roles:
-            p=self.directory/('demo-%s.jsonl'%role)
+            p=active_path(self.directory,role)
             try:
                 if not p.exists():
                     self.source_errors[role]='SOURCE_MISSING';continue
@@ -592,6 +623,7 @@ class RuntimeTail:
 
     def close(self):
         for source in self.sources.values():source.stream.close()
+        self.storage.close()
         return self.history.close()
 
 
@@ -600,12 +632,12 @@ def handle_observation(handler, feed, history):
     parsed = urllib.parse.urlsplit(handler.path)
     path = parsed.path
     known = ('/api/events','/events','/api/v2/snapshot','/api/v2/events',
-             '/api/v2/events/stream','/api/v2/history','/api/v2/trust')
+             '/api/v2/events/stream','/api/v2/history','/api/v2/trust','/api/v2/storage')
     if path not in known:
         return False
     try:
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-        allowed = set() if path == '/api/v2/trust' else ({'from'} if path == '/api/events' else {'cursor','limit'})
+        allowed = set() if path in ('/api/v2/trust','/api/v2/storage') else ({'from'} if path == '/api/events' else {'cursor','limit'})
         if any(len(v) != 1 for v in query.values()) or set(query)-allowed:
             raise EventLogError('INVALID_QUERY')
         cursor = query.get('cursor', [None])[0]
@@ -613,7 +645,9 @@ def handle_observation(handler, feed, history):
             limit = int(query.get('limit',['200'])[0])
         except ValueError:
             raise EventLogError('INVALID_LIMIT')
-        if path == '/api/v2/trust':
+        if path == '/api/v2/storage':
+            handler.send(200,history.storage.snapshot() if hasattr(history,'storage') else {'status':'UNAVAILABLE'})
+        elif path == '/api/v2/trust':
             handler.send(200,feed.trust_observation())
         elif path == '/api/v2/snapshot':
             handler.send(200, feed.snapshot())
@@ -728,3 +762,16 @@ def derive_step_observation(events, permitted, done, watermark_s=2.0, bridge_bef
     out['drive_observer_nonzero_samples'] = nonzero
     out['coverage'] = 'full'
     return out
+
+class StorageCache:
+    def __init__(self,directory):
+        self.directory=directory;self.stop=threading.Event();self.value={'status':'STARTING'}
+        self.thread=threading.Thread(target=self.run,name='demo-storage-status',daemon=True);self.thread.start()
+    def run(self):
+        from raw_retention import storage_snapshot
+        while not self.stop.is_set():
+            try:self.value=dict(storage_snapshot(self.directory),status='OK')
+            except Exception as e:self.value=dict(status='UNAVAILABLE',error=type(e).__name__,at=time.time())
+            self.stop.wait(2)
+    def snapshot(self):return dict(self.value)
+    def close(self):self.stop.set();self.thread.join(1)

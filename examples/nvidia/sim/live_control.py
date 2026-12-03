@@ -79,8 +79,9 @@ class LiveControl:
 def require_security(env,keystore):
     from pathlib import Path
     expected={'ROS_SECURITY_ENABLE':'true','ROS_SECURITY_STRATEGY':'Enforce',
-              'ROS_SECURITY_ENCLAVE_OVERRIDE':'/nv_endpoint','RMW_IMPLEMENTATION':'rmw_fastrtps_cpp','ROS_DISTRO':'humble'}
-    if any(env.get(k)!=v for k,v in expected.items()):raise ValueError('SROS2_REQUIRED_NO_FALLBACK')
+              'ROS_SECURITY_ENCLAVE_OVERRIDE':'/nv_endpoint','RMW_IMPLEMENTATION':'rmw_fastrtps_cpp'}
+    # the distribution is the profile's; this file runs inside the SDK image and only refuses an unknown one
+    if any(env.get(k)!=v for k,v in expected.items()) or env.get('ROS_DISTRO') not in ('humble','jazzy'):raise ValueError('SROS2_REQUIRED_NO_FALLBACK')
     if env.get('ROS_SECURITY_KEYSTORE')!=str(keystore):raise ValueError('KEYSTORE_MISMATCH')
     enclaves=Path(keystore)/'enclaves'
     if {p.name for p in enclaves.iterdir()}!={'nv_endpoint'}:raise ValueError('FOREIGN_ENCLAVE_MATERIAL')

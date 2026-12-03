@@ -41,8 +41,9 @@ ATTACKS=[('/safe_cmd_vel','/oem_planner',None,None),('/drive_cmd_vel','/oem_plan
 INVENTORY_CODE='''import json,time
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 rclpy.init()
-node=Node('nv_inventory',start_parameter_services=False,enable_rosout=False)
+node=Node('nv_inventory',start_parameter_services=False,enable_rosout=False,parameter_overrides=[Parameter('start_type_description_service',Parameter.Type.BOOL,False)])
 end=time.monotonic()+4
 while time.monotonic()<end:rclpy.spin_once(node,timeout_sec=.2)
 full=lambda name,ns:('/' if ns=='/' else ns+'/')+name
@@ -206,7 +207,7 @@ class Case:
         out=json.loads(r.stdout);self.auth.append({'args':['agent','peek'],'status':out.get('status')});return out
     def input_window(self,seconds=10):
         """Allowed planner input path (/cmd_vel) for a bounded time; not a denial by itself."""
-        cursor=self.mark();command='source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && timeout %d python3 -u /reference/ros_endpoint.py --role attack --topic /cmd_vel'%seconds
+        cursor=self.mark();command='source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && timeout %d python3 -u /reference/ros_endpoint.py --role attack --topic /cmd_vel'%seconds
         attempts=self.rig.log_path('planner').parent/'attack.jsonl';before=attempts.stat().st_size if attempts.exists() else 0
         r=subprocess.run(self.rig.c+['exec','-T','planner','bash','-c',command],capture_output=True,text=True,timeout=seconds+10)
         if r.returncode!=124:raise AssertionError(('allowed input probe did not reach its bounded stop',r.returncode,(r.stdout+r.stderr)[-400:]))
@@ -293,7 +294,7 @@ def inventories(case):
     ports=sorted(l['port'] for l in lst.get('listeners',[]) if not (l['family']=='tcp' and l['address']=='0B00007F'))
     if any(p not in (50051,50061) for p in ports):raise AssertionError(('unexpected listener',ports))
     if 'FIXTURE_ARMED' in found and not case.fixture:raise AssertionError('fixture armed in a non-fixture run')
-    r=subprocess.run(case.rig.c+['exec','-T','monitor','bash','-c','source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && timeout 40 python3 -c "$1"','probe',INVENTORY_CODE],capture_output=True,text=True,timeout=60)
+    r=subprocess.run(case.rig.c+['exec','-T','monitor','bash','-c','source /opt/ros/$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash && timeout 40 python3 -c "$1"','probe',INVENTORY_CODE],capture_output=True,text=True,timeout=60)
     if r.returncode:raise AssertionError(('graph inventory probe failed',r.returncode,(r.stdout+r.stderr)[-600:]))
     graph=json.loads(r.stdout.strip().splitlines()[-1]);violations=graph_violations(graph)
     if violations:raise AssertionError(('graph inventory violations',violations))
@@ -524,6 +525,11 @@ CASE_FUNCTIONS={'normal':case_normal,'expired':case_expired,'constraint':case_co
 
 # ---------------------------------------------------------------- driver
 
+def suite_identity(profile,lock):
+    # 0.2.6: a suite names the ROS 2 distribution and the gate image it ran, not only the SDK image
+    from ros_distro import select_gate
+    role=select_gate(profile,lock['images'])   # the lock's roles: a bundle without that gate role cannot run this profile
+    return {'ros_distro':profile['platform']['ros'],'gate_image':lock['images'][role]['id']}
 def environment(profile):
     env={'sdk_image':profile['sim']['image'],'sdk_version':profile['sim']['version'],'assets_sha256':profile['sim']['assets_sha256'],'usd':profile['sim']['usd']}
     for key,cmd in [('gpu',['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv,noheader']),('kernel',['uname','-r']),('docker',['docker','version','--format','{{.Server.Version}}'])]:
@@ -576,7 +582,7 @@ def main():
     unknown=[n for n in names if n not in CASE_FUNCTIONS]
     if unknown:raise ValueError('unknown cases: '+','.join(unknown))
     a.root.mkdir(mode=0o700,exist_ok=True);core=a.core.resolve()
-    suite={'scope':'actual SDK BS/BP matrix on Brev; fresh state per case; not physical, not every NVIDIA platform','environment':environment(profile),'profile':str(a.profile),'started_unix':time.time(),'cases':[],'hardware_verified':False}
+    suite={'scope':'actual SDK BS/BP matrix on Brev; fresh state per case; not physical, not every NVIDIA platform','environment':dict(environment(profile),**suite_identity(profile,read(core.parent/'images.lock.json'))),'profile':str(a.profile),'started_unix':time.time(),'cases':[],'hardware_verified':False}
     atomic(a.root/'suite.json',dict(suite,verdict='NOT_RUN'))
     error=None
     try:

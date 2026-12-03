@@ -77,6 +77,7 @@ def main():
         from isaacsim.robot.wheeled_robots.controllers import DifferentialController
         import rclpy
         from rclpy.node import Node
+        from rclpy.parameter import Parameter
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
@@ -145,7 +146,7 @@ def main():
                 abort('TIMELINE_CHANGED_NEW_RUN_REQUIRED')
         timeline_sub=omni.timeline.get_timeline_interface().get_timeline_event_stream().create_subscription_to_pop(timeline)
         context=Context();rclpy.init(args=['--ros-args','--enclave','/nv_endpoint'],context=context)
-        node=Node('nv_endpoint',context=context,start_parameter_services=False,enable_rosout=False)
+        node=Node('nv_endpoint',context=context,start_parameter_services=False,enable_rosout=False,parameter_overrides=[Parameter('start_type_description_service',Parameter.Type.BOOL,False)])
         executor=SingleThreadedExecutor(context=context);executor.add_node(node)
         qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.VOLATILE)
         pub=node.create_publisher(String,'/pail/nvidia/endpoint_state',qos)
