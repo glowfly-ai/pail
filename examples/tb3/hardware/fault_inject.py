@@ -82,9 +82,9 @@ def observation_rows(rt, name):
     """Rows of one participant log (`demo-<role>.jsonl`) of the console state, wherever this run records them.
 
     The software demo records `continuous` by default since 0.2.5 and keeps a role's rows under
-    evidence/runtime/streams/<role>/; `--recording preserve` and the hardware console keep
-    evidence/runtime/demo-<role>.jsonl. The layout is asked from the module that writes it. A log that does
-    not exist (no drive observer on the software demo, nothing written yet) has no rows."""
+    evidence/runtime/streams/<role>/; `--recording preserve` keeps evidence/runtime/demo-<role>.jsonl. The
+    hardware console takes the same --recording-mode since 0.2.7. The layout is asked from the module that writes
+    it. A log that does not exist (no drive observer on the software demo, nothing written yet) has no rows."""
     out = []
     files = observation_files(rt, name[len('demo-'):-len('.jsonl')])
     for path in files:

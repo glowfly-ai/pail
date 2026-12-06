@@ -34,10 +34,12 @@ struct Preview12Probe {
     using namespace pail_pep_gate;
     SessionConfig c;SessionPolicy p;p.human_safety_enabled=false;
     node.stop_worker_.reset();  // bound to the provider it was built with
+    node.step_worker_.reset();  // 0.2.7: so is the step report worker
     node.session_=std::make_unique<GateSession>(c,p,Keyring{});
     auto provider=std::make_unique<WiringProvider>();auto *observed=provider.get();
     node.token_provider_=std::move(provider);
     node.stop_worker_=std::make_unique<StopReportWorker>(*node.token_provider_,StopReportWorker::Hooks{});
+    node.step_worker_=std::make_unique<StepReportWorker>(*node.token_provider_,StepReportWorker::Hooks{});
     auto in=node.session_->PrepareInputs(GatePath::Command,nullptr,WallNowMs());
     in.verify_ok=true;in.token_info.chain_id="wiring-chain";in.token_info.token_id="wiring-token";
     in.token_info.consumption_key="wiring-key";in.token_info.max_duration_sec=duration;

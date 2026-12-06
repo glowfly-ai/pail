@@ -71,6 +71,14 @@ regions says "this candidate" only when a source build equals the tree's VERSION
       "note_en": "the publisher's raised-wheel run with the images of the 0.2.6 ARM64 bundle before it was signed; the gate image was extended by the vendor driver layer as this guide describes; one judge run",
       "note_ko": "서명 전 0.2.6 ARM64 꾸러미의 이미지로 발행자가 바퀴를 띄우고 실행한 것; 게이트 이미지에 이 안내서대로 벤더 드라이버 층을 더함; 판정 1회",
       "validation_summary_en": "before signing, with the images of the 0.2.6 ARM64 bundle (gate image extended by the vendor driver layer): 1 m forward 0.997 m with no drive command after the step completed, a four-step plan whose steps ended at their durations (one at the 15 s step limit) with no step-duration refusal, judge 13/13 once, Issuer paused 12 s with a safe stop and 0 drive commands; a step that ends at token expiry and the report of a permit the gate's periodic check ends were not measured"
+    },
+    "publisher_026floor": {
+      "build": "0.2.6",
+      "date": "2026-12-04",
+      "who": "publisher, floor run",
+      "note_en": "the publisher's floor run (§7, scenes F0–F9) with the 0.2.6 ARM64 bundle and its images (gate image extended by the vendor driver layer as this guide describes), with one change to the floor tool: hardware/floor_run.py sha256 f7f33f3d… counts the drive commands after a stop on the robot clock (the bundle's copy counted them in the order they reached the console); the times and distances after the stop inputs below were re-read on the robot clock from the run's robot logs (that tool printed the console's values: its wall time against a robot stamp, and a pose about a second old)",
+      "note_ko": "0.2.6 ARM64 꾸러미와 그 이미지(이 안내서대로 게이트 이미지에 벤더 드라이버 층을 더함)로 발행자가 바닥에서 실행한 것(7절, 장면 F0–F9); 바닥 도구 하나만 바꿈: hardware/floor_run.py sha256 f7f33f3d… 는 정지 뒤 구동 명령을 로봇 시계로 센다(꾸러미의 사본은 콘솔에 도착한 순서로 셌다); 아래 정지 입력 뒤의 시간과 거리는 그 실행의 로봇 기록에서 로봇 시계로 다시 읽은 값(그 도구는 콘솔의 값, 곧 콘솔 시각과 로봇 시각의 차와 약 1초 늦은 위치를 출력했다)",
+      "validation_summary_en": "on the floor (§7 scenes F0–F9, 11/11), with the 0.2.6 ARM64 bundle and a floor tool that counts drive commands after a stop on the robot clock (floor_run.py sha256 f7f33f3d…): 1 m 0.996 m forward and back, refusals with no motion, safety UNSAFE to gate ESTOP 0.023 s and 0.0125 m after a stop with no drive command after it, both re-read on the robot clock from the run's robot logs"
     }
   },
   "rows": [
@@ -205,13 +213,13 @@ regions says "this candidate" only when a source build equals the tree's VERSION
       "id": "floor",
       "check_en": "Floor, 1.5 m (§7 scenes F0–F9)",
       "check_ko": "바닥 1.5 m(7절 장면 F0–F9)",
-      "established_en": "F2 0.952 m / −0.996 m; F6 +88.4° / −89.2°; F5 the gate held the driver at ≤ 0.1 m/s while the planner asked 0.3 m/s; F8 `UNSAFE` → gate `ESTOP` in 0.164 s, 0.045 m travelled after the input, no driver command after it, no motion after `OK` until the operator acted",
-      "established_ko": "F2 0.952 m / −0.996 m; F6 +88.4° / −89.2°; F5 플래너가 0.3 m/s 를 요구하는 동안 게이트가 드라이버를 ≤ 0.1 m/s 로 유지; F8 `UNSAFE` → 게이트 `ESTOP` 0.164 s, 입력 뒤 이동 0.045 m, 그 뒤 드라이버 명령 없음, `OK` 뒤에도 운영자가 행동할 때까지 이동 없음",
+      "established_en": "F2 +0.996 m / −0.996 m; F6 +91.0° / −90.6°; F3 and F4 refused at submission with no motion; F5 the gate held the driver at ≤ 0.1 m/s while the planner asked 0.3 m/s; F8 safety `UNSAFE` → gate `ESTOP` in 0.023 s on the robot clock, 0.025 m travelled in the 2 s after, no driver command after it, no motion after `OK` until the operator acted; F8b stop while moving: the plan cancelled at the Issuer, 0 drive commands after the planner took the stop, 0.0125 m travelled in the 2 s after (robot clock), the next plan ran on its own token; distances are wheel-encoder readings",
+      "established_ko": "F2 +0.996 m / −0.996 m; F6 +91.0° / −90.6°; F3·F4 제출 때 거부, 움직임 없음; F5 플래너가 0.3 m/s 를 요구하는 동안 게이트가 드라이버를 ≤ 0.1 m/s 로 유지; F8 안전 `UNSAFE` → 게이트 `ESTOP` 로봇 시계로 0.023 s, 그 뒤 2초 이동 0.025 m, 그 뒤 드라이버 명령 없음, `OK` 뒤에도 운영자가 행동할 때까지 이동 없음; F8b 주행 중 정지: Issuer에서 계획 취소, 플래너가 정지를 받은 뒤 구동 명령 0, 그 뒤 2초 이동 0.0125 m(로봇 시계), 다음 계획은 자기 토큰으로 주행; 거리는 바퀴 인코더 값",
       "cells": [
         {
-          "source": "publisher",
-          "en": "an earlier build of the same gate line; the floor scenes were not re-run since",
-          "ko": "같은 게이트 계열의 이전 빌드; 바닥 장면은 그 뒤 다시 돌리지 않았다"
+          "source": "publisher_026floor",
+          "en": "the 0.2.6 ARM64 bundle on the floor, 11/11; one floor-tool change, see the source note",
+          "ko": "0.2.6 ARM64 꾸러미로 바닥 주행, 11/11; 바닥 도구 하나만 바꿈, 출처 설명 참고"
         }
       ]
     }

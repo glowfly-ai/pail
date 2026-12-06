@@ -304,6 +304,12 @@ if(BUILD_TESTING)
   target_include_directories(test_stop_report_worker BEFORE PRIVATE include ${PAIL_GATE_DIR}/include)
   target_link_libraries(test_stop_report_worker Threads::Threads)
   add_test(NAME stop_report_worker COMMAND test_stop_report_worker)
+  # 0.2.7 (list row 40): the report that a step completed is resent until confirmed, off the executor thread, from
+  # a bounded queue (step_report_worker.hpp). std-only: no rclcpp, no grpc.
+  add_executable(test_step_report_worker test/test_step_report_worker.cpp)
+  target_include_directories(test_step_report_worker BEFORE PRIVATE include ${PAIL_GATE_DIR}/include)
+  target_link_libraries(test_step_report_worker Threads::Threads)
+  add_test(NAME step_report_worker COMMAND test_step_report_worker)
 
   # implementation contract (C-B8): world_match 3-valued predicate + indeterminate
   # verdicts on both gate paths. std-only: the refusal must not hide behind

@@ -44,6 +44,15 @@ struct ActiveTokenView {
 
 enum class ReportOutcome { Confirmed, Retry, TerminalUnconfirmed };
 
+// One mapping from a delivery's answer to a report worker's outcome (0.2.7). confirmed: the receiver accepted it.
+// terminal: the issuer's durable receipt refused this very report for good (TERMINAL_REJECTED). refused: the receiver
+// named a caller error (bad id or version, digest, robot, reused id). Either of the last two means no resend can
+// change the answer, so the report is given up; anything else (unanswered, not yet applied) is resent.
+inline ReportOutcome ReportOutcomeOf(bool confirmed, bool terminal, bool refused) {
+  if (confirmed) return ReportOutcome::Confirmed;
+  return (terminal || refused) ? ReportOutcome::TerminalUnconfirmed : ReportOutcome::Retry;
+}
+
 class ITokenProvider {
 public:
   virtual ~ITokenProvider() = default;
@@ -104,6 +113,14 @@ public:
       const std::string &token_id,const std::string &reason_code,const std::string &detail,
       const std::string &report_id,int64_t decided_unix_ms) {
     return ReportStop(robot_id,chain_id,token_id,reason_code,detail,report_id,decided_unix_ms)
+      ? ReportOutcome::Confirmed : ReportOutcome::Retry;
+  }
+  // The report that a step completed, with an identity fixed by the caller so a resend is the same report (0.2.7:
+  // sent from the step report worker, off the executor thread, under its own deadline). TerminalUnconfirmed when the
+  // receiver refused this very report for good. The default delivers it as an identified PERMIT/OK step_complete.
+  virtual ReportOutcome ReportStepCompleteOutcome(const std::string &robot_id,const std::string &chain_id,
+      const std::string &token_id,const std::string &detail,const std::string &report_id) {
+    return ReportDecisionIdentified(robot_id,chain_id,token_id,"PERMIT","OK",true,false,detail,report_id)
       ? ReportOutcome::Confirmed : ReportOutcome::Retry;
   }
   // Lifecycle cancellation only: never cancels command or fatal-report RPCs.

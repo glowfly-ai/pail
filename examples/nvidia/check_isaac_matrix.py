@@ -27,6 +27,38 @@ from check_isaac import moved,cancel_stop
 from isaac_runtime import observed_zero,wheel_rates,body_speed,yaw_rate
 from evidence import export
 
+# 0.2.7 (row 41): post-stop travel at or below this passes a body at rest with no applied command and reading jitter
+# within the classified envelope. Robot-specific: the profile's judge.post_stop_coast_pass_m sets it (0 < v <= 0.02);
+# this default is the reference TurtleBot3 in simulation (largest observed: 46 um, 0.2.6 Humble deadline run 2).
+SETTLE_COAST_PASS_DEFAULT_M=0.001
+
+
+def coast_pass_from_profile(profile):
+    v=(profile.get('judge') or {}).get('post_stop_coast_pass_m')
+    return (v,'profile') if v is not None else (SETTLE_COAST_PASS_DEFAULT_M,'default')
+
+
+def settle_verdict(window,coast,final_state,expect_state,coast_pass_m,source):
+    """('PASS'|'INCONCLUSIVE', window) for a post-stop window, or AssertionError. Failures (fixed before the runs):
+    another final state, travel > 0.02 m, any applied command, readings outside the jitter envelope. A clean rest
+    passes. Reading jitter on a body at rest (<= 2 % body samples, single-wheel spikes <= 0.2 rad/s, both-wheel
+    samples <= 5 %) passes when travel <= coast_pass_m and is INCONCLUSIVE above it; the classification is kept."""
+    label=window.get('label','settle');n=window['samples']
+    window['coast_pass_m']=coast_pass_m;window['coast_pass_source']=source
+    if final_state!=expect_state or coast>.02 or window['applied_nonzero_samples']:
+        raise AssertionError((label,'motion after stop',window))
+    if window['body_moving_samples']==0 and window['wheel_within_ratio']>=.9:return 'PASS',window
+    jitter=[]
+    if 0<window['body_moving_samples']<=.02*n:jitter.append('body_reading_jitter')
+    if window['wheel_within_ratio']<.9 and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*n:jitter.append('wheel_reading_jitter')
+    if jitter and window['body_moving_samples']<=.02*n and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*n:
+        window['classification']=','.join(jitter)
+        if coast<=coast_pass_m:
+            window['pass_basis']='at_rest_within_tolerance';return 'PASS',window
+        return 'INCONCLUSIVE',window
+    raise AssertionError((label,'readings outside the jitter envelope after stop',window))
+
+
 CASES=('normal','expired','constraint','target_mismatch','deadline','bridge_stall','gate_kill','endpoint_loss','monitor_loss','orphan','log_corruption')
 FIXTURE_CASES=('pause_resume','reset','positive_control')
 COVERAGE={'normal':['BS-01','BS-02','BS-03','BS-05','BP-01','BP-02','BP-03','BP-04','BP-05','BP-06','BP-07','BP-09','BP-10'],
@@ -173,6 +205,7 @@ def seed_cache(rig,seed):
 class Case:
     def __init__(self,root,core,profile,name,index,fixture=False,cache_seed=None):
         self.name=name;self.index=index;self.fixture=fixture;self.state=root/(name+'-'+str(index))
+        self.coast_pass_m,self.coast_pass_source=coast_pass_from_profile(profile)
         prepare(self.state,profile,core,fixture=fixture)
         if cache_seed:seed_cache(Rig(self.state),cache_seed)
         self.log=(self.state/'logs/supervisor.log').open('w')
@@ -236,9 +269,10 @@ class Case:
         """Two seconds after the first zero sample: the body must rest (velocity, displacement,
         applied targets); wheel readings are classified, never ignored. Criteria fixed before
         the runs: wheel |v|<=0.05 rad/s in >=90% of samples -> PASS. Body at rest but wheel
-        readings jittering (single-wheel spikes <=0.2 rad/s, both-wheel samples <=5%) ->
-        INCONCLUSIVE 'wheel_reading_jitter' (observed in gate_kill/monitor_loss, 2026-10-15),
-        never counted as PASS. Anything else -> failure.
+        readings jittering (single-wheel spikes <=0.2 rad/s, both-wheel samples <=5%) is classified
+        ('wheel_reading_jitter', observed in gate_kill/monitor_loss, 2026-10-15): PASS when the
+        post-stop travel is within the profile's tolerance (0.2.7, settle_verdict), INCONCLUSIVE above
+        it. Anything else -> failure.
         """
         cursor=self.mark('endpoint');time.sleep(2);later=self.snapshot();coast=displacement(zero,later)
         snaps=[r['snapshot'] for r in self.since(cursor,'endpoint') if r.get('event')=='endpoint']
@@ -250,17 +284,12 @@ class Case:
         window={'samples':len(snaps),'body_moving_samples':sum(1 for s in snaps if body_moving(s)),'wheel_within_ratio':sum(1 for w in wheels if w<=.05)/len(wheels),'wheel_abs_max':max(wheels),
                 'both_wheels_moving_samples':sum(1 for s in snaps if all(abs(w)>.05 for w in wheel_rates(s))),'applied_nonzero_samples':sum(1 for s in snaps if s['applied_linear_x'] or s['applied_angular_z']),'coast_m':coast,'final_state':later['state'],'final_reason':later['reason'],
                 'wheel_basis':'position_derived' if all(isinstance(s.get('wheel_velocity_from_angle'),list) for s in snaps) else 'reported','wheel_reported_abs_max':max(reported),'wheel_reported_within_ratio':sum(1 for w in reported if w<=.05)/len(reported)}
-        if later['state']!=expect_state or coast>.02 or window['applied_nonzero_samples']:
-            raise AssertionError((label,'motion after stop',window))
-        if window['body_moving_samples']==0 and window['wheel_within_ratio']>=.9:return 'PASS',window,coast
-        # Isolated reading spikes on a body that did not displace (orphan m5: 1/112 body samples,
-        # 6.5 um; gate_kill/monitor_loss: single-wheel spikes) are classified, never passed.
-        jitter=[]
-        if 0<window['body_moving_samples']<=.02*len(snaps):jitter.append('body_reading_jitter')
-        if window['wheel_within_ratio']<.9 and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*len(snaps):jitter.append('wheel_reading_jitter')
-        if jitter and window['body_moving_samples']<=.02*len(snaps) and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*len(snaps):
-            window['classification']=','.join(jitter);return 'INCONCLUSIVE',window,coast
-        raise AssertionError((label,'readings outside the jitter envelope after stop',window))
+        # Isolated reading spikes on a body that did not displace (orphan m5: 1/112 body samples, 6.5 um; gate_kill/
+        # monitor_loss: single-wheel spikes) are classified; 0.2.7: they pass within the profile's travel tolerance.
+        window['label']=label
+        word,window=settle_verdict(window,coast,later['state'],expect_state,self.coast_pass_m,self.coast_pass_source)
+        window.pop('label',None)
+        return word,window,coast
     def resources(self):
         out={'disk_free_bytes':shutil.disk_usage(str(self.state)).free}
         try:

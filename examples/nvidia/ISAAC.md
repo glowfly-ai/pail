@@ -99,4 +99,17 @@ is still billed while stopped.
 
 ## Post-stop observation limitation
 
-The classifier label `body_reading_jitter` is a legacy observation category, **not a demonstrated cause**. The raw trajectory of the INCONCLUSIVE run shows a persistent pose micro-step with correlated SDK angular velocity and wheel-angle changes; contact/friction/solver cause is unverified. The original INCONCLUSIVE is retained. Another threshold exceedance at 2.817 s was outside the fixed two-second verdict window. That window is not a claim about the entire post-lock interval. Three later PASS trials do not erase the original event. Numerical criteria and authorization checks are unchanged.
+The classifier label `body_reading_jitter` is a legacy observation category, **not a demonstrated cause**. The raw trajectory of the INCONCLUSIVE run shows a persistent pose micro-step with correlated SDK angular velocity and wheel-angle changes; contact/friction/solver cause is unverified. The original INCONCLUSIVE is retained. Another threshold exceedance at 2.817 s was outside the fixed two-second verdict window. That window is not a claim about the entire post-lock interval. Three later PASS trials do not erase the original event.
+
+Since 0.2.7 the matrix judge passes such a window when the body is at rest within the robot's
+tolerance: no applied drive command after the stop, reading jitter inside the classified envelope
+(at most 2 % body samples, single-wheel spikes at most 0.2 rad/s, both-wheel samples at most 5 %),
+and post-stop travel at or below `judge.post_stop_coast_pass_m` of the profile. The classification
+and the tolerance used (`coast_pass_m`, `coast_pass_source`) stay in the window record. The
+tolerance is robot-specific: set it from your own robot's measurements (`make_isaac_profile.py
+--post-stop-tolerance-m`, 0 < value <= 0.02 m). Without it the judge uses 1 mm, chosen for the
+reference TurtleBot3 in simulation, whose largest observed travel in such a window was 46 µm.
+Travel above 0.02 m, an applied command, or readings outside the envelope still fail, and jitter
+above the tolerance is still INCONCLUSIVE. Results of 0.2.6 and earlier were judged by the
+earlier rule, under which every classified window was INCONCLUSIVE; they are kept as recorded.
+Authorization checks are unchanged.

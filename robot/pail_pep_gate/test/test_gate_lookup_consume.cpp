@@ -140,6 +140,7 @@ class HonestIssuer final : public pail::token::v1::TokenService::Service {
  public:
   std::atomic<bool> delay_attest{false}, attest_inflight{false};
   std::atomic<int> completions{0};   // step-complete reports received (0.2.6: the command-at-step-end case counts them)
+  std::atomic<int> consumed_reports{0};   // 0.2.7 review: reports of a command refused as consumed (ERR_TOKEN_CONSUMED)
   std::string action_token_bytes;
   std::string signature;
   std::string subgraph_hash;
@@ -165,6 +166,7 @@ class HonestIssuer final : public pail::token::v1::TokenService::Service {
                               const pail::token::v1::ReportDecisionRequest *req,
                               pail::token::v1::ReportDecisionResponse *) override {
     if (req->step_complete()) completions.fetch_add(1);
+    if (!req->step_complete() && req->reason_code() == "ERR_TOKEN_CONSUMED") consumed_reports.fetch_add(1);
     return grpc::Status::OK;
   }
 
@@ -472,6 +474,7 @@ int main() {
       states.clear();
       forwarded = 0;
       const int completions_before = issuer.completions.load();
+      const int consumed_before = issuer.consumed_reports.load();
 
       auto msg = std::make_shared<geometry_msgs::msg::Twist>(twist);
       Preview12Probe::command(*gate, msg);
@@ -503,6 +506,14 @@ int main() {
       ROW("CommandAtStepEndIsRefusedAsConsumed",
           permits == 1 && duration_refusals == 0 && last == "BLOCK/ERR_TOKEN_CONSUMED",
           "that command itself is refused as consumed: one PERMIT in all, no step-duration refusal");
+      // PAIL-CASE: CommandAtStepEndIsNotReportedAsReplay
+      // 0.2.7 review: the completion now leaves through its worker; this issuer answers without a receipt, so it stays
+      // queued. The command refused as consumed in that window is published (row above) but not reported: the
+      // completion on its way is the report, and a replay report of the step's own token would be a false alarm.
+      const std::string replay_note = "no ERR_TOKEN_CONSUMED report while the step's completion is queued (got " +
+                                      std::to_string(issuer.consumed_reports.load() - consumed_before) + ")";
+      ROW("CommandAtStepEndIsNotReportedAsReplay", issuer.consumed_reports.load() - consumed_before == 0,
+          replay_note.c_str());
       // PAIL-CASE: CommandAtStepEndForwardsNothing
       ROW("CommandAtStepEndForwardsNothing", forwarded == 1,
           "only the first command reached /safe_cmd_vel");

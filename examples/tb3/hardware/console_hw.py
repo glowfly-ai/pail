@@ -28,6 +28,27 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import demo  # noqa: E402
+from raw_retention import (SEGMENT_BYTES, ObservationWriter, RetentionError, RotationManager,  # noqa: E402
+                           add_recording_arguments, configure_recording, initialize as prepare_raw, recording_options)
+
+
+def prepare_recording(state, args, roles):
+    """The recording budget of the software consoles, for the robot logs this console copies (0.2.7, P025-L1):
+    --recording-mode, --raw-budget-mib, --history-budget-mib. The files belong to the user that runs the console; a
+    segment is small enough that every role keeps two within the smallest budget (five roles, 512 MiB)."""
+    configure_recording(state, args)
+    runtime = Path(state) / 'evidence' / 'runtime'
+    opts = recording_options(runtime)
+    segment = min(SEGMENT_BYTES, opts['total_bytes'] // (len(roles) * 2 + 2))
+    owners = {r: {'uid': os.getuid(), 'gid': os.getgid()} for r in roles}
+    return prepare_raw(runtime, owners, manager_uid=os.getuid(), manager_gid=os.getgid(), segment_bytes=segment,
+                       total_bytes=opts['total_bytes'], mode=opts['mode'], history_bytes=opts['history_bytes'])
+
+
+def mirror_sink(runtime, role):
+    """Where one role's mirrored rows go: the budgeted writer (rotates within the budget; continuous mode deletes the
+    oldest segments, preserve mode keeps them and stops at the budget)."""
+    return ObservationWriter(Path(runtime) / ('demo-%s.jsonl' % role))
 
 AUTHORIZATION_RESERVE_S = 0.35  # 0.10 discovery + 0.25 stop budget, submitted to the Issuer
 
@@ -220,7 +241,12 @@ print(json.dumps(dict(clock_id=clock,published_before_mono=a,published_after_mon
 
     def mirror(self, role, container):
         """ssh docker logs -f → local JSONL (the console tails local files)."""
-        out = self.logs / 'runtime' / ('demo-%s.jsonl' % role)
+        try:
+            sink = mirror_sink(self.logs / 'runtime', role)
+        except (RetentionError, OSError) as ex:  # this thread's end is otherwise silent: say which role is not recorded
+            print('WARNING: the robot log of %s is not recorded (%s)' % (role, ex), file=sys.stderr, flush=True)
+            return
+        lost = 0
         since = int(self.started - 5)
         last_t = 0.0  # `--since` has one-second resolution: a reconnect replays that second
         while not self.stopping.is_set():
@@ -237,8 +263,12 @@ print(json.dumps(dict(clock_id=clock,published_before_mono=a,published_after_mon
                     if t <= last_t:
                         continue
                     last_t, since = t, max(since, int(t))
-                    with out.open('a') as f:
-                        f.write(json.dumps(row) + '\n')
+                    try:
+                        sink.append(row)
+                    except (RetentionError, OSError) as ex:  # the budget is full (preserve) or a write failed: count, keep reading
+                        lost += 1
+                        if lost == 1 or lost % 1000 == 0:
+                            print('WARNING: %s rows of %s not recorded (%s)' % (lost, role, ex), file=sys.stderr, flush=True)
             proc.wait()
             try:
                 self.mirrors.remove(proc)
@@ -367,6 +397,7 @@ def main():
     ap.add_argument('--state', type=Path, required=True, help='new empty directory for this run\'s evidence')
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--placement', choices=['raised', 'floor'], default='raised')
+    add_recording_arguments(ap)  # 0.2.7: the recording budget of the software consoles
     ap.add_argument('--robot', required=True, help='ssh destination of the robot, e.g. ubuntu@robot.local')
     ap.add_argument('--rig-dir', required=True, help='directory on the robot holding start_demo_rig.sh and control/')
     ap.add_argument('--issuer', required=True, help='issuer host:port reachable from this PC')
@@ -410,6 +441,14 @@ def main():
     demo.ROLES[:] = list(ROLES.items())
     srv = demo.Server(('127.0.0.1', a.port), None)  # bind first: a busy port fails before anything touches the robot
     stack = RemoteStack(a, state)
+    try:
+        recording = prepare_recording(state, a, ROLES)
+    except (ValueError, RetentionError, OSError) as ex:
+        srv.server_close()
+        raise SystemExit('recording budget refused: %s' % ex)
+    manager = None
+    if recording['schema_version'] == 1:  # preserve: the rotation of full segments is this process's job
+        manager = RotationManager(state / 'evidence' / 'runtime').start()
     print('STATE=' + str(state), flush=True)
     try:
         stack.probe('-mode', 'peek')  # use the actual tool before any robot write
@@ -447,6 +486,8 @@ def main():
         except Exception as ex:  # the robot side must still be told to stop; report if it could not be
             print('WARNING: could not write the idle instruction on exit: %s' % ex, file=sys.stderr)
         stack.shutdown()  # after the idle instruction: it needs the ssh connection this closes
+        if manager is not None:
+            manager.close()
     return 0
 
 

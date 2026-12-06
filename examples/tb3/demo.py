@@ -30,6 +30,7 @@ from recording_runs import RecordingRuns, applied_mode, recording_post
 from resource_budget import BoundedServer
 from compose_failure import failed_step  # P24-L1: a failed compose step names the daemon's condition on the DEMO_REFUSED line
 from run_names import project_name, release_id  # preview.40 review item 01: pail-<kind>-<release>-<run>
+import control_file  # noqa: E402  (0.2.7: the control file keeps one size)
 ROLES = [('planner', 'oem_planner'), ('base', 'driver'), ('safety', 'safety_adapter'), ('evidence', 'perception')]
 
 # Demo policy: one call may move at most 0.1 m/s × 15 s = 1.5 m, or turn 0.5 rad/s × 15 s.
@@ -150,11 +151,8 @@ class Stack:
             self.control = dict(self.control, **changes, seq=self.seq)
             if instruction:
                 self.control['instruction'] = self.control.get('instruction', 0) + 1
-            tmp = self.state / 'control' / 'demo.next'
-            with tmp.open('w') as f:
-                f.write(json.dumps(self.control)); f.flush(); os.fsync(f.fileno())
-            tmp.chmod(0o644)
-            tmp.replace(self.state / 'control' / 'demo.json')
+            # fixed size: Docker Desktop's shared folder keeps a replaced file's size for seconds (control_file.py)
+            control_file.write(self.state / 'control' / 'demo.json', self.control)
             return dict(self.control)
 
     def exec_issuer(self, *args, timeout=30):

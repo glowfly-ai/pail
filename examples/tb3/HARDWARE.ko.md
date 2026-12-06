@@ -9,9 +9,9 @@
   준비되면 다른 터미널에서 `evaluation.py stop-tb3 --state /tmp/hw-state`로 정지합니다
   (각 명령 앞에 `python3`). 설정은 `/tmp/hw-state/runtime/config`에 있습니다.
 - 아래 명령은 `pail-core`의 쓰기 가능한 작업 사본에서 실행합니다. Issuer 소스는 필요 없습니다.
-- 운영 PC는 `pail/issuer-eval:0.2.6`, 로봇 agent는 공개
-  `pail/core-microduck:0.2.6`, 게이트 기준 이미지는
-  `pail/core-tb3-gate:0.2.6`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
+- 운영 PC는 `pail/issuer-eval:0.2.7`, 로봇 agent는 공개
+  `pail/core-microduck:0.2.7`, 게이트 기준 이미지는
+  `pail/core-tb3-gate:0.2.7`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
   잠금 이미지 ID를 확인하고 이 게이트 기준 이미지에 vendor 드라이버를 추가합니다.
 - Mac/Linux 호스트에서 공개 네이티브 도구를 빌드합니다(Go 1.27.2+와 의존성 캐시 또는
   인터넷이 필요합니다; 임시 패키지는 자동 제거됩니다):
@@ -66,9 +66,9 @@ English (canonical): [`HARDWARE.md`](HARDWARE.md)
 - 벤더 드라이버 이미지: 운영자 PC 에서 그 게이트 이미지 위에 빌드해 로봇에 싣는다:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.6 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.7 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.6 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.7 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `ros-humble-turtlebot3-bringup`
@@ -144,7 +144,7 @@ ssh <user>@<robot> 'mkdir -p pail-hw/control && echo "{\"seq\": 0, \"instruction
 echo raised > pail-hw/control/hardware_confirmed          # 운영자의 진술, 운영자가 쓴다
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.6 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.7 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # 첫 기동 전에 한 번: 게이트의 판 바닥값(production 프로파일, 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -186,7 +186,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT 줄: �
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.6 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.7 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -269,6 +269,19 @@ python3 examples/tb3/hardware/floor_run.py --out "$PAIL_RESULTS_DIR/hw-floor.jso
 F8b 주행 중 정지(이슈어에서 취소, 다음 계획은 자기 토큰) · F9 원장 검증. 매 단계 뒤 출발선으로
 돌아간다. 거리는 여전히 바퀴 오도메트리이며 이제 미끄러짐이 포함된다.
 
+**이 로봇의 기준.** 로봇이 얼마나 미끄러지고, 지나치고, 밀리는지는 하드웨어에 달려 있다. `--tolerances FILE`은 아래 이름 가운데 필요한 것만 담은 JSON 객체를 받는다. 빠진 이름은 참조 TurtleBot3의 값(0.2.6까지 이 도구가 쓰던 값)을 쓴다. 값은 자기 로봇의 측정으로 정한다.
+
+| 이름 | 참조 값 | 상한 | 판정하는 곳 |
+|---|---|---|---|
+| `straight_error_m` | 0.15 | 0.5 | F2: 1 m 주행의 거리 오차 |
+| `turn_error_deg` | 15 | 45 | F6: 90° 회전의 방향 오차 |
+| `turn_translation_m` | 0.05 | 0.2 | F6: 제자리 회전 중 이동 |
+| `rest_motion_m` | 0.005 | 0.05 | 정지 상태로 보는 이동 |
+| `stop_travel_m` | 0.10 | 0.5 | F8b: 플래너가 정지를 받은 뒤 2초 동안의 이동 |
+| `space_ahead_m` / `space_behind_m` | 1.45 / 0.45 | 20 | 모든 명령을 검사하는 공간 |
+
+안전 기준은 정할 수 없다: 거부·정지·비상정지·다른 태그 뒤, 그리고 게이트가 플래너를 막는 동안 구동 명령 0건; 드라이버는 정책 속도를 넘지 않음; 다음 계획은 자기 토큰; 원장 검증. 목록에 없는 이름이 파일에 있으면 실행하지 않으므로, 안전 기준의 이름을 적으면 실행이 멈춘다. 참조보다 넓은 공간은 `--clear-space AHEAD,BEHIND`에 같은 값을 함께 적어야 한다. 실행하는 때에 바닥이 그만큼 비어 있다는 운영자의 확인이다. 결과 JSON에는 쓴 기준값, `limits_source`, 파일의 sha256이 남는다. 두 가지 대기 기준이 이 값에 비례해 바뀐다: 다음 단계 전에 1.2초 동안 2 mm 미만으로 움직일 때까지 기다리는 기준(`rest_motion_m`에 비례), 그리고 시작선에서 방향이 20°를 넘게 틀어지면 실행을 멈추는 기준(`turn_error_deg`에 비례). 파일에 같은 이름은 한 번만 쓸 수 있고, `--clear-space`는 `--tolerances` 없이 쓰면 거부한다.
+
 ## 8. 이 하드웨어에서 측정된 것
 
 모든 실행: TurtleBot3 `waffle_pi`, Raspberry Pi 3(arm64, Ubuntu 22.04, Docker 29), OpenCR 위의
@@ -288,6 +301,7 @@ SROS2 Enforce, mTLS on, 이 꾸러미의 게이트 이미지 위에 `hardware/Do
 - **독립(0.2.0-preview.45 꾸러미)** — 최종 preview.45 ARM64 꾸러미의 바퀴 들림 실물: 전체 판정 3회, 재시작 10회, permit 12초와 원격 에이전트 종료. 시계 스텝은 이번 범위 제외.; 빌드 0.2.0-preview.45, 2026-10-31.
 - **독립(0.2.0-preview.45 꾸러미)** — preview.46 평가: 소스 동일 preview.45 ARM64 실물 런타임의 유효 재시작 29회 및 별도 117회 조사. preview.47 실물 수락 아님.; 빌드 0.2.0-preview.45, 2026-11-01.
 - **발행자(0.2.6 꾸러미)** — 서명 전 0.2.6 ARM64 꾸러미의 이미지로 발행자가 바퀴를 띄우고 실행한 것; 게이트 이미지에 이 안내서대로 벤더 드라이버 층을 더함; 판정 1회; 빌드 0.2.6, 2026-12-02.
+- **발행자(0.2.6 꾸러미)** — 0.2.6 ARM64 꾸러미와 그 이미지(이 안내서대로 게이트 이미지에 벤더 드라이버 층을 더함)로 발행자가 바닥에서 실행한 것(7절, 장면 F0–F9); 바닥 도구 하나만 바꿈: hardware/floor_run.py sha256 f7f33f3d… 는 정지 뒤 구동 명령을 로봇 시계로 센다(꾸러미의 사본은 콘솔에 도착한 순서로 셌다); 아래 정지 입력 뒤의 시간과 거리는 그 실행의 로봇 기록에서 로봇 시계로 다시 읽은 값(그 도구는 콘솔의 값, 곧 콘솔 시각과 로봇 시각의 차와 약 1초 늦은 위치를 출력했다); 빌드 0.2.6, 2026-12-04.
 <!-- hw-measurements:end defs -->
 
 둘 다 인증이 아니다. 엔코더 거리는 바닥 주행·제동 거리가 아니고, 바퀴 띄운 판정은 바닥 주행이 아니다.
@@ -302,7 +316,7 @@ SROS2 Enforce, mTLS on, 이 꾸러미의 게이트 이미지 위에 `hardware/Do
 | 정상 이동 중 스텝 기한 초과 거부 | 위 모든 판정기·결함 주입에서 0건 | 독립(0.2.0-preview.22 꾸러미): 0건; 발행자(0.2.0-preview.19 빌드): 0건 |
 | 1 m 지시, 엔코더 거리 | 3회 0.998~1.005 m(바퀴 공중 엔코더) | 독립(0.2.0-preview.44 꾸러미): 0.998~1.005 m x3 |
 | 게이트 재시작부터 준비까지(장면 R, SROS2 디스커버리) | DDS 인증 정체 미해결: 29회 중 1회; 별도 117회 중 1회 및 별개 이동 미달 1회. 고정 실패율·라이브러리 수정 완료 주장 없음. | 독립(0.2.0-preview.45 꾸러미): 늦은 Final/인증 비대칭 관측; 보고된 수동 복구 5/5, 자동 복구 아님 |
-| 바닥 1.5 m(7절 장면 F0–F9) | F2 0.952 m / −0.996 m; F6 +88.4° / −89.2°; F5 플래너가 0.3 m/s 를 요구하는 동안 게이트가 드라이버를 ≤ 0.1 m/s 로 유지; F8 `UNSAFE` → 게이트 `ESTOP` 0.164 s, 입력 뒤 이동 0.045 m, 그 뒤 드라이버 명령 없음, `OK` 뒤에도 운영자가 행동할 때까지 이동 없음 | 발행자(0.2.0-preview.19 빌드): 같은 게이트 계열의 이전 빌드; 바닥 장면은 그 뒤 다시 돌리지 않았다 <!-- hw-measurements:end table -->|
+| 바닥 1.5 m(7절 장면 F0–F9) | F2 +0.996 m / −0.996 m; F6 +91.0° / −90.6°; F3·F4 제출 때 거부, 움직임 없음; F5 플래너가 0.3 m/s 를 요구하는 동안 게이트가 드라이버를 ≤ 0.1 m/s 로 유지; F8 안전 `UNSAFE` → 게이트 `ESTOP` 로봇 시계로 0.023 s, 그 뒤 2초 이동 0.025 m, 그 뒤 드라이버 명령 없음, `OK` 뒤에도 운영자가 행동할 때까지 이동 없음; F8b 주행 중 정지: Issuer에서 계획 취소, 플래너가 정지를 받은 뒤 구동 명령 0, 그 뒤 2초 이동 0.0125 m(로봇 시계), 다음 계획은 자기 토큰으로 주행; 거리는 바퀴 인코더 값 | 발행자(0.2.6 빌드): 0.2.6 ARM64 꾸러미로 바닥 주행, 11/11; 바닥 도구 하나만 바꿈, 출처 설명 참고 <!-- hw-measurements:end table -->|
 
 판정기·`hardware/fault_inject.py`·콘솔은 이 꾸러미에 든 것이며, 위 수치는 게이트 창이나 임계값을
 늘릴 근거가 아니다. `fault_inject.py` 의 `--issuer` 는 운영자 PC 의 Issuer 컨테이너 이름이다 — 이
@@ -348,9 +362,11 @@ Issuer의 권한 취소가 아니다. 정상 stop/cancel로 옛 권한을 정리
   라이다·팔을 띄우거나 로봇 자체 비상정지를 대신하지 않는다.
 - 관리자의 기록된 실행은 관리자 자신이 프로비저닝한 로봇 설정과 네트워크에서 한 것이다; 당신의
   로봇에서 이 키트로 한 실행은 당신의 측정이지 관리자의 것이 아니다.
-- 실물 콘솔(`hardware/console_hw.py`)은 소프트웨어 데모의 기록 저장소 용량 밖에 있다
-  ([DEMO.ko.md](DEMO.ko.md#기록-저장소)). 로봇 쪽 기록의 사본을 `evidence/runtime/`에 한도 없이 쌓으며
-  `--recording-mode`나 용량 옵션이 없다; 긴 세션에서는 디스크를 살펴야 한다.
+- 실물 콘솔(`hardware/console_hw.py`)은 로봇 쪽 기록의 사본을 `evidence/runtime/`에 소프트웨어 데모와 같은
+  기록 용량 안에서 보관한다([DEMO.ko.md](DEMO.ko.md#기록-저장소)): `--recording-mode continuous|preserve`
+  (기본 continuous: 가장 오래된 조각부터 지움), `--raw-budget-mib` 512..4096(기본 1024),
+  `--history-budget-mib` 16..512(기본 512). 파일은 콘솔을 실행한 사용자의 것이다. preserve 모드에서는
+  용량에 닿으면 사본을 멈추고, 기록하지 못한 줄 수를 콘솔이 알린다.
 
 ## Hardware feedback follow-up: observation clocks and diagnostics
 

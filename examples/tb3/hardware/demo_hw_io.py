@@ -95,6 +95,24 @@ def record(event, **kw):
     sys.stdout.flush()
 
 
+def read_control_settled(read_text, attempts=4, pause=0.01):
+    """The instruction document, read again within this tick when a read fails (0.2.7): on a macOS bind mount the
+    console's atomic replace was seen torn for several ticks in a row. A whole document must be an object with `seq`;
+    after `attempts` failures the last error is raised and the caller keeps its last good instruction."""
+    last = None
+    for i in range(attempts):
+        try:
+            c = json.loads(read_text())
+            if isinstance(c, dict) and 'seq' in c:
+                return c
+            last = ValueError('control document without seq')
+        except (OSError, ValueError) as ex:
+            last = ex
+        if i + 1 < attempts:
+            time.sleep(pause)
+    raise last
+
+
 class Actor(Node):
     def __init__(self):
         super().__init__('demo_' + ROLE, start_parameter_services=False)
@@ -138,8 +156,7 @@ class Actor(Node):
 
     def refresh(self):
         try:
-            with open(CONTROL, encoding='utf-8') as f:
-                c = json.load(f)
+            c = read_control_settled(lambda: open(CONTROL, encoding='utf-8').read())
         except (OSError, ValueError) as ex:
             if not self.unreadable:
                 record('control_unreadable', detail=str(ex))

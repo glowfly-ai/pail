@@ -38,6 +38,7 @@
 #include "pail_deploy_guard/config_seal.hpp"
 #include "pail_deploy_guard/robotops_status.hpp"
 #include "pail_pep_gate/fatal_report_worker.hpp"
+#include "pail_pep_gate/step_report_worker.hpp"
 #include "pail_pep_gate/stop_report_worker.hpp"
 #include "rmw/rmw.h"
 #include "pail_deploy_guard/thresholds.hpp"
@@ -128,6 +129,7 @@ public:
     if(attest_worker_)attest_worker_->Stop();
     if (fatal_worker_) fatal_worker_->Stop();
     if (stop_worker_) stop_worker_->Stop();
+    if (step_worker_) step_worker_->Stop();
   }
 
   PepGateNode() : Node("pep_gate_node") {
@@ -684,6 +686,30 @@ public:
       };
       stop_worker_ = std::make_unique<pail_pep_gate::StopReportWorker>(*token_provider_, std::move(hooks));
     }
+    // 0.2.7 (list row 40): the report that a step completed leaves through its own worker, resent under one identity
+    // until the robot agent confirms it. A quick resend is silent; one unconfirmed for 30 s, dropped or abandoned is logged.
+    {
+      pail_pep_gate::StepReportWorker::Hooks hooks;
+      hooks.on_unconfirmed = [this](const pail_pep_gate::StepReport &r, int attempts) {
+        RCLCPP_WARN(get_logger(), "step-complete report for token %s still unconfirmed after %d attempts (30 s) — resending; the agent lease reconciles it",
+                    r.token_id.c_str(), attempts);
+      };
+      hooks.on_dropped = [this](const pail_pep_gate::StepReport &r, int attempts) {
+        RCLCPP_ERROR(get_logger(), "step-complete report for token %s DROPPED from the full queue after %d attempt(s) — the agent lease reconciles it",
+                     r.token_id.c_str(), attempts);
+      };
+      hooks.on_abandoned = [this](const pail_pep_gate::StepReport &r, int attempts) {
+        RCLCPP_WARN(get_logger(), "step-complete report for token %s ABANDONED at shutdown after %d attempt(s) — the agent lease reconciles it",
+                    r.token_id.c_str(), attempts);
+      };
+      hooks.on_rejected = [this](const pail_pep_gate::StepReport &r, int attempts) {
+        // A report the receiver refused for good: an invalid one, or the completion of a plan that was cancelled or
+        // replaced (COMPLETION_NOT_ACCEPTED). The second is ordinary, so this is a warning and names no single cause.
+        RCLCPP_WARN(get_logger(), "step-complete report for token %s refused for good by the receiver (for example a cancelled or replaced plan) after %d attempt(s), not resent",
+                     r.token_id.c_str(), attempts);
+      };
+      step_worker_ = std::make_unique<pail_pep_gate::StepReportWorker>(*token_provider_, std::move(hooks));
+    }
     // SEC-H02: look for a placed bundle four times a second. The look itself is a stat of
     // one file; the file is read only when its identity changed.
     trust_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() { on_trust_timer(); });
@@ -1128,8 +1154,9 @@ private:
   //   fatal      → latched in the session at once (the chain is dead here whatever the
   //                issuer answers), then queued on the fatal worker: sent off this thread
   //                under PAIL_FATAL_REPORT_DEADLINE_MS and retried until confirmed.
-  //   non-fatal  → one synchronous call as before; a step-complete report the issuer did
-  //                not confirm is logged (the agent lease reconciles it, AV2 §3.3).
+  //   step done  → queued on the step report worker (0.2.7): sent off this thread under
+  //                PAIL_STEP_REPORT_DEADLINE_MS and resent under one identity until confirmed.
+  //   other      → one synchronous call as before.
   // The one exception is a stop record (the decision that ended a held permit): it goes through
   // report_stop() to the stop worker (queued, resent), never through here.
   void report_decision(const std::string &chain_id, const std::string &token_id,
@@ -1147,12 +1174,20 @@ private:
       fatal_worker_->Enqueue(std::move(r));
       return;
     }
-    const bool confirmed = token_provider_->ReportDecision(robot_id_, chain_id, token_id, decision, reason,
-                                                           step_complete, fatal, detail);
-    if (!confirmed && step_complete) {
-      RCLCPP_WARN(get_logger(), "step-complete report for token %s not confirmed by the issuer — the agent lease reconciles it",
-                  token_id.c_str());
+    if (step_complete && decision == "PERMIT") {
+      pail_pep_gate::StepReport r;
+      r.robot_id = robot_id_;
+      r.chain_id = chain_id;
+      r.token_id = token_id;
+      r.detail = detail;
+      step_worker_->Enqueue(std::move(r));
+      return;
     }
+    // A command refused as consumed while this token's completion is still queued: the issuer may serve the token
+    // until the completion reaches it, and that completion is the report. Published as before, not reported again
+    // (0.2.7 review: the queued completion made this window longer than the old synchronous one).
+    if (reason == "ERR_TOKEN_CONSUMED" && step_worker_ && step_worker_->Holds(token_id)) return;
+    (void)token_provider_->ReportDecision(robot_id_, chain_id, token_id, decision, reason, step_complete, fatal, detail);
   }
 
   // Stop record: the report of a stop of the held permit that a recheck — or the step timer, on a
@@ -2007,6 +2042,7 @@ private:
   // Stop record: stop records leave through this worker (declared after the
   // provider for the same reason as the fatal worker: joined before the provider is destroyed).
   std::unique_ptr<pail_pep_gate::StopReportWorker> stop_worker_;
+  std::unique_ptr<pail_pep_gate::StepReportWorker> step_worker_;
   pail_pep_gate::Keyring keyring_;
 
   // SD4: what the trust path actually resolved to, and the seal it produced.

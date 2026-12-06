@@ -17,6 +17,7 @@ for tool in ('docker','openssl'):
 sys.path.insert(0, str(ROOT / 'examples/common'))
 from evaluation_runtime import split_distribution, runtime_images
 from run_names import project_name, release_id  # preview.40 review item 01: pail-<kind>-<release>-<run>
+import control_file  # noqa: E402  (0.2.7)
 locked_images = runtime_images(ROOT) if split_distribution(ROOT) else None
 if locked_images:
  a.skip_build = True
@@ -109,10 +110,8 @@ def rows(role,since=0):
 def gate(since,**kw):return [r for r in rows('planner',since) if r['event']=='gate' and all(r.get(k)==v for k,v in kw.items())]
 def drives(since):return [r for r in rows('base',since) if r['event']=='drive' and (abs(r['x'])>1e-8 or abs(r['z'])>1e-8)]
 def set_input(on,speed=.05):
- f=state/'control/input.next'
- with f.open('w') as stream:
-  stream.write(json.dumps(dict(on=on,speed=speed)));stream.flush();os.fsync(stream.fileno())
- f.chmod(0o644);f.replace(state/'control/input.json')
+ # one size for every version: Docker Desktop's shared folder keeps a replaced file's size for seconds (control_file.py)
+ control_file.write(state/'control/input.json',dict(on=on,speed=speed))
 def json_line(s):
  # tb3-probe writes its log on stderr (e.g. "authorization request plan=… operation=…" since the communication-contract
  # operation ids) and cmd() keeps stderr in the same log file; the result is the last JSON object line, as every other

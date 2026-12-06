@@ -59,6 +59,25 @@ ReportOutcome GrpcTokenProvider::ReportFatalOutcome(const std::string &robot,con
  return ReportDecisionIdentified(robot,chain,token,decision,reason,false,true,detail,id)?ReportOutcome::Confirmed:ReportOutcome::Retry;
 }
 
+// The stub has no transport: every identified report answers "not delivered" (retry), as ReportDecision does.
+bool GrpcTokenProvider::ReportStop(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &reason_code,const std::string &detail,
+    const std::string &report_id,int64_t decided_unix_ms){
+ (void)decided_unix_ms;
+ return ReportDecisionIdentified(robot_id,chain_id,token_id,"BLOCK",reason_code,false,false,detail,report_id);
+}
+
+ReportOutcome GrpcTokenProvider::ReportStopOutcome(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &reason_code,const std::string &detail,
+    const std::string &report_id,int64_t decided_unix_ms){
+ return ReportOutcomeOf(ReportStop(robot_id,chain_id,token_id,reason_code,detail,report_id,decided_unix_ms),false,false);
+}
+
+ReportOutcome GrpcTokenProvider::ReportStepCompleteOutcome(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &detail,const std::string &report_id){
+ return ReportOutcomeOf(ReportDecisionIdentified(robot_id,chain_id,token_id,"PERMIT","OK",true,false,detail,report_id),false,false);
+}
+
 void GrpcTokenProvider::ShutdownAttestation(){}
 
 std::string GrpcTokenProvider::Attest(const std::string &robot_id,

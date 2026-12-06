@@ -13,9 +13,9 @@ is claimed.
 2. Work on a writable copy of `pail-core/`; commands below run from that copy.
    Set `PAIL_HW_STATE=/tmp/hw-state`. Use the matching image IDs from
    `images.lock.json`; the tags below name this release (the Linux amd64 bundle's tags carry an `-amd64` suffix).
-3. Operator Issuer: `pail/issuer-eval:0.2.6`. Robot services:
-   `pail/core-microduck:0.2.6` (contains the public agent, no Issuer).
-   Gate base: `pail/core-tb3-gate:0.2.6`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
+3. Operator Issuer: `pail/issuer-eval:0.2.7`. Robot services:
+   `pail/core-microduck:0.2.7` (contains the public agent, no Issuer).
+   Gate base: `pail/core-tb3-gate:0.2.7`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
 4. Build host-native console tools **on macOS or Linux** (Go 1.27.2+ and cached or
    online Go dependencies required):
 
@@ -73,9 +73,9 @@ responsibility. Section 8 lists what the maintainers measured.
 - The vendor driver image: built on the operator PC from that gate image and loaded on the robot:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.6 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.7 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.6 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.7 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 The Dockerfile adds only `ros-humble-turtlebot3-node` and `ros-humble-turtlebot3-bringup` to
@@ -153,7 +153,7 @@ Then, **on the robot**, with the wheels raised (or the floor cleared, §7):
 echo raised > pail-hw/control/hardware_confirmed          # the operator's statement, written by the operator
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.6 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.7 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # once, before the first start: the gate's version floor (production profile; 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -207,7 +207,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT lines:
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.6 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.7 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -301,6 +301,31 @@ F8 UNSAFE while moving (stop distance, no automatic resume, operator unlock) · 
 moving (cancelled at the issuer, next plan on its own token) · F9 ledger verifies. After each
 step it returns to the start line. Distances are still wheel odometry, now including any slip.
 
+**Limits for your robot.** How far a base drifts, overshoots or coasts depends on its hardware.
+`--tolerances FILE` takes a JSON object with any of these names; a name left out keeps the
+reference TurtleBot3's value (the values this tool used through 0.2.6). Set them from your own
+robot's measurements.
+
+| Name | Reference value | Upper bound | Judged in |
+|---|---|---|---|
+| `straight_error_m` | 0.15 | 0.5 | F2: distance error of the 1 m moves |
+| `turn_error_deg` | 15 | 45 | F6: heading error of the 90° turns |
+| `turn_translation_m` | 0.05 | 0.2 | F6: translation during a turn in place |
+| `rest_motion_m` | 0.005 | 0.05 | motion that still counts as at rest |
+| `stop_travel_m` | 0.10 | 0.5 | F8b: travel in the 2 s after the planner took the stop |
+| `space_ahead_m` / `space_behind_m` | 1.45 / 0.45 | 20 | the space every command is checked against |
+
+The safety limits cannot be set: no drive command after a refusal, a stop, an E-stop or a wrong
+tag, or while the gate blocks a planner; the driver never above the policy speed; the next plan on
+its own token; the ledger verifies. A name the file does not list is refused, so naming one of
+them stops the run. A space larger than the reference also needs `--clear-space AHEAD,BEHIND`
+with the same values: your statement, at run time, that the floor is clear that far. The result
+JSON records the limits used, `limits_source` and the file's sha256. Two waits follow the limits in
+proportion: the tool waits for less than 2 mm of motion per 1.2 s before the next step (scaled by
+`rest_motion_m`), and it stops the run when the heading has drifted more than 20° from the start
+line (scaled by `turn_error_deg`). A name may appear only once in the file, and `--clear-space`
+is refused without `--tolerances`.
+
 ## 8. What has been measured on this hardware
 
 All runs: TurtleBot3 `waffle_pi`, Raspberry Pi 3 (arm64, Ubuntu 22.04, Docker 29), official
@@ -321,6 +346,7 @@ Each measurement names its actual source build:
 - **independent (0.2.0-preview.45 bundle)** — final ARM64 bundle on raised-wheel TB3; full judge three times, ten restarts, 12 s permit pause and remote agent-crash. Clock steps excluded in this evaluation.; build 0.2.0-preview.45, 2026-10-31.
 - **independent (0.2.0-preview.45 bundle)** — preview.46 evaluation on source-equivalent preview.45 ARM64 hardware runtime: 29 valid restarts, then separate 117-restart investigation; not preview.47 hardware acceptance; build 0.2.0-preview.45, 2026-11-01.
 - **publisher (0.2.6 bundle)** — the publisher's raised-wheel run with the images of the 0.2.6 ARM64 bundle before it was signed; the gate image was extended by the vendor driver layer as this guide describes; one judge run; build 0.2.6, 2026-12-02.
+- **publisher (0.2.6 bundle)** — the publisher's floor run (§7, scenes F0–F9) with the 0.2.6 ARM64 bundle and its images (gate image extended by the vendor driver layer as this guide describes), with one change to the floor tool: hardware/floor_run.py sha256 f7f33f3d… counts the drive commands after a stop on the robot clock (the bundle's copy counted them in the order they reached the console); the times and distances after the stop inputs below were re-read on the robot clock from the run's robot logs (that tool printed the console's values: its wall time against a robot stamp, and a pose about a second old); build 0.2.6, 2026-12-04.
 <!-- hw-measurements:end defs -->
 
 Neither is a certification. Encoder distances are not floor travel or braking distances, and
@@ -336,7 +362,7 @@ a raised-wheel judge is not floor driving.
 | Step-deadline refusals during normal motion | 0 in every judge and fault run above | independent (0.2.0-preview.22 bundle): 0; publisher (0.2.0-preview.19 build): 0 |
 | 1 m instruction, encoder distance | 0.998–1.005 m over three runs (encoders, wheels raised) | independent (0.2.0-preview.44 bundle): 0.998–1.005 m x3 |
 | Gate restart to ready (scene R, SROS2 discovery) | Unresolved DDS authentication stall: 1/29; separately 1/117 plus one unrelated movement shortfall. No guaranteed rate or repaired-library claim. | independent (0.2.0-preview.45 bundle): Late Final / asymmetric authentication observed; manual recovery 5/5 in the reported attempts, not automatic recovery |
-| Floor, 1.5 m (§7 scenes F0–F9) | F2 0.952 m / −0.996 m; F6 +88.4° / −89.2°; F5 the gate held the driver at ≤ 0.1 m/s while the planner asked 0.3 m/s; F8 `UNSAFE` → gate `ESTOP` in 0.164 s, 0.045 m travelled after the input, no driver command after it, no motion after `OK` until the operator acted | publisher (0.2.0-preview.19 build): an earlier build of the same gate line; the floor scenes were not re-run since <!-- hw-measurements:end table -->|
+| Floor, 1.5 m (§7 scenes F0–F9) | F2 +0.996 m / −0.996 m; F6 +91.0° / −90.6°; F3 and F4 refused at submission with no motion; F5 the gate held the driver at ≤ 0.1 m/s while the planner asked 0.3 m/s; F8 safety `UNSAFE` → gate `ESTOP` in 0.023 s on the robot clock, 0.025 m travelled in the 2 s after, no driver command after it, no motion after `OK` until the operator acted; F8b stop while moving: the plan cancelled at the Issuer, 0 drive commands after the planner took the stop, 0.0125 m travelled in the 2 s after (robot clock), the next plan ran on its own token; distances are wheel-encoder readings | publisher (0.2.6 build): the 0.2.6 ARM64 bundle on the floor, 11/11; one floor-tool change, see the source note <!-- hw-measurements:end table -->|
 
 The judge, `hardware/fault_inject.py` and the console are the ones shipped in this bundle;
 nothing above is permission to widen a gate window or threshold. `fault_inject.py` takes the
@@ -383,10 +409,12 @@ See [TIMING.md](TIMING.md) for the unchanged gate rules and log-count semantics.
   them, starts a lidar or an arm, or replaces the robot's own emergency stop.
 - The maintainers' recorded runs used their own provisioned robot configuration and network; a
   run from this kit on your robot is your measurement, not theirs.
-- The hardware console (`hardware/console_hw.py`) is outside the recording storage budget of the
-  software demos ([DEMO.md](DEMO.md#recording-storage)). It copies the robot side's records into
-  `evidence/runtime/` without a limit and has no `--recording-mode` or budget option; watch the
-  disk during a long session.
+- The hardware console (`hardware/console_hw.py`) keeps its copy of the robot side's records in
+  `evidence/runtime/` within the same recording budget as the software demos
+  ([DEMO.md](DEMO.md#recording-storage)): `--recording-mode continuous|preserve` (default
+  continuous: the oldest segments are deleted), `--raw-budget-mib` 512..4096 (default 1024) and
+  `--history-budget-mib` 16..512 (default 512). The files belong to the user that runs the console.
+  In preserve mode the copy stops at the budget and the console says how many rows were not recorded.
 
 ## Hardware feedback follow-up: observation clocks and diagnostics
 

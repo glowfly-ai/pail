@@ -3,6 +3,7 @@
 """Strict dependency-free JSON profiles; configuration is not certification."""
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -23,6 +24,15 @@ def read_json(path):
 
 def validate(value, spec, path="profile"):
     types = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
+    if spec["type"] == "number":  # 0.2.7: a real number; a bool is not one
+        unsupported = set(spec) - {"type", "exclusiveMinimum", "maximum", "description"}
+        if unsupported:  # a keyword this validator does not implement must not be ignored silently
+            raise ProfileError(path + ": unsupported number keyword(s) " + ",".join(sorted(unsupported)))
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ProfileError(path + ": expected number")
+        if ("exclusiveMinimum" in spec and not value > spec["exclusiveMinimum"]) or ("maximum" in spec and not value <= spec["maximum"]):
+            raise ProfileError(path + ": out of range")
+        return
     if type(value) is not types[spec["type"]]:
         raise ProfileError(path + ": expected " + spec["type"])
     if "enum" in spec and value not in spec["enum"]:
@@ -30,7 +40,8 @@ def validate(value, spec, path="profile"):
     if "const" in spec and value != spec["const"]:
         raise ProfileError(path + ": invalid constant")
     if isinstance(value, dict):
-        if set(value) != set(spec["required"]):
+        # every required key, and only keys the schema names (0.2.7: a named key outside `required` is optional)
+        if not set(spec["required"]) <= set(value) <= set(spec["properties"]):
             raise ProfileError(path + ": missing or unknown keys")
         for k, v in value.items():
             validate(v, spec["properties"][k], path + "." + k)

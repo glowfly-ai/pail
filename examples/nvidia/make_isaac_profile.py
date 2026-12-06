@@ -28,6 +28,7 @@ def generate():
     p.add_argument('--wheel-joints',required=True,nargs=2)
     p.add_argument('--wheel-radius-um',required=True,type=int);p.add_argument('--wheel-base-um',required=True,type=int)
     p.add_argument('--accept-sdk-eula',action='store_true',help='Acknowledge applicable NVIDIA SDK terms; no privacy opt-in is set')
+    p.add_argument('--post-stop-tolerance-m',type=float,help='Isaac matrix judge: post-stop travel (m) that still passes a body at rest with no applied command; robot-specific, 0 < value <= 0.02. Default 0.001 (reference TurtleBot3)')
     p.add_argument('--output',required=True,type=Path);a=p.parse_args()
     if not a.accept_sdk_eula:raise ValueError('Acknowledge SDK terms explicitly before generating a runnable profile')
     if a.ros is None:a.ros=ros_distro.for_isaac_sim(a.version)
@@ -44,6 +45,7 @@ def generate():
           'evidence':{'hardware_verified':False,'support_status':'UNVERIFIED'},
           'resources':{'min_state_free_bytes':200*1024**3,'min_host_available_memory_bytes':32*1024**3,'basis':'estimated'},
           'sim':{'image':a.image,'version':a.version,'asset_dir':str(root),'assets_sha256':assets_digest(root),'usd':a.usd,'wheel_joints':a.wheel_joints,'wheel_radius_um':a.wheel_radius_um,'wheel_base_um':a.wheel_base_um,'eula_accepted':True}}
+    if a.post_stop_tolerance_m is not None:data['judge']={'post_stop_coast_pass_m':a.post_stop_tolerance_m}
     validate(data,read_json(Path(__file__).parent/'profiles/schema-v4.json'))
     with a.output.open('x') as f:json.dump(data,f,indent=2);f.write('\n')
     print('Candidate profile created; actual SDK/ROS security remains UNVERIFIED')

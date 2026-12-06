@@ -3,11 +3,13 @@
 // Actual ROS callback, deterministic RPC delay crossing a verified step deadline.
 // Grant injection is the existing decision/state seam, not a signature test.
 #define PAIL_PEP_GATE_UNDER_TEST 1
+#include <atomic>
+#include <thread>
 #include "../src/pep_gate_node.cpp"
 #include "tb7_policy_fixture.hpp"
 #include <thread>
 struct BoundaryProvider : pail_pep_gate::ITokenProvider {
-  int completed=0;
+  std::atomic<int> completed{0};  // 0.2.7: written from the step report worker's thread
   pail_pep_gate::ActiveTokenView GetActiveToken(const std::string &) override {
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
     pail_pep_gate::ActiveTokenView v; v.ok=true;v.status="OK";v.token_id="boundary-token";
@@ -23,7 +25,9 @@ struct Preview12Probe {
     SessionConfig c;SessionPolicy p;p.human_safety_enabled=false;
     node.session_=std::make_unique<GateSession>(c,p,Keyring{});
     auto provider=std::make_unique<BoundaryProvider>();auto *observed=provider.get();
+    node.step_worker_.reset();  // 0.2.7: bound to the provider it was built with
     node.token_provider_=std::move(provider);
+    node.step_worker_=std::make_unique<StepReportWorker>(*node.token_provider_,StepReportWorker::Hooks{});
     auto in=node.session_->PrepareInputs(GatePath::Command,nullptr,WallNowMs());
     in.verify_ok=true;in.token_info.chain_id="boundary-chain";in.token_info.token_id="boundary-token";
     in.token_info.consumption_key="boundary-key";in.token_info.max_duration_sec=.06;
@@ -31,9 +35,10 @@ struct Preview12Probe {
     GateDecision d;d.state="PERMIT";d.reason="OK";d.enter_permit=true;d.begin_step=true;
     node.session_->ApplyDecision(d,in);
     node.on_permit_recheck();
+    for(int i=0;i<100 && observed->completed.load()==0;++i)std::this_thread::sleep_for(std::chrono::milliseconds(10));  // the report leaves through the step worker
     bool ok=!node.session_->step_active() && node.session_->consumed_contains("boundary-key") && observed->completed==1;
     std::printf("%s recheck RPC crossing deadline consumes exactly once; active=%d completed=%d\n",
-                ok?"PASS":"FAIL",node.session_->step_active(),observed->completed);
+                ok?"PASS":"FAIL",node.session_->step_active(),observed->completed.load());
     node.on_permit_recheck();
     return ok && observed->completed==1;
   }

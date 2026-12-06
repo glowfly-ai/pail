@@ -61,6 +61,14 @@ struct HandlePoisoned;
 /// numbers, `pail_gate.h`); every caller treats a non-zero code as a refusal.
 const RC_HANDLE_POISONED: c_int = c_int::MIN;
 
+/// A poisoned handle lock stays poisoned and the tick runs at the loop's rate: its error is logged once per process.
+static POISON_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True the first time it is asked for this flag, false after.
+fn first_time(flag: &std::sync::atomic::AtomicBool) -> bool {
+    !flag.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct LibGate {
     h: Mutex<*mut PailGate>,
     mode: String,
@@ -258,6 +266,13 @@ impl Gate for LibGate {
                     None
                 }
             },
+            Err(rc) if rc == RC_HANDLE_POISONED => {
+                // 0.2.7: a gate that can no longer be asked ends the held permit (fail closed), it is not silent
+                if first_time(&POISON_LOGGED) {
+                    tracing::error!("gate handle lock is poisoned — safety observations and ticks are answered with a stop from now on");
+                }
+                Some(Judgment { path: "safety", state: "BLOCK".into(), reason: "ERR_GATE_ABI".into(), forward: false, effective_mode: self.mode.clone(), ..Default::default() })
+            }
             Err(rc) => {
                 tracing::warn!(rc, "pail_gate_observe_safety failed");
                 None
@@ -324,6 +339,13 @@ impl Gate for LibGate {
                 Ok(t) => out = tick_judgments(t),
                 Err(e) => tracing::warn!(error = %e, "TickOutcome did not decode"),
             },
+            Err(rc) if rc == RC_HANDLE_POISONED => {
+                // 0.2.7: the same for the tick: one stop, so the held permit ends and robot.stop is sent
+                if first_time(&POISON_LOGGED) {
+                    tracing::error!("gate handle lock is poisoned — safety observations and ticks are answered with a stop from now on");
+                }
+                out = vec![Judgment { path: "step", state: "BLOCK".into(), reason: "ERR_GATE_ABI".into(), forward: false, effective_mode: self.mode.clone(), ..Default::default() }];
+            }
             Err(rc) => tracing::warn!(rc, "pail_gate_tick failed"),
         }
         out
@@ -451,7 +473,9 @@ mod tests {
     }
 
     /// A poisoned handle lock ends in a refusal, not in a panic of the task that asked: the command is answered
-    /// BLOCK and not forwarded, the tick says nothing, pushing a token view returns.
+    /// BLOCK and not forwarded, pushing a token view returns. 0.2.7 (list row 39): the tick and a safety observation
+    /// answer a stop (BLOCK on their path, not forwarded), so the held permit ends and robot.stop is sent — before,
+    /// they said nothing and the stop judgments of a gate that can no longer be asked were lost.
     #[test]
     fn a_poisoned_handle_lock_refuses_instead_of_panicking() {
         let g = Arc::new(null_gate());
@@ -476,7 +500,23 @@ mod tests {
         };
         let j = g.judge(&intent);
         assert_eq!((j.state.as_str(), j.reason.as_str(), j.forward), ("BLOCK", "ERR_GATE_ABI", false));
-        assert!(g.tick(1).is_empty());
+        let ticks = g.tick(1);
+        assert_eq!(ticks.len(), 1, "a poisoned tick answers one stop");
+        assert!(ticks[0].is_stop_event() && !ticks[0].forward && ticks[0].reason == "ERR_GATE_ABI", "tick: {:?}", ticks[0].state);
+        let safety = SafetyState { level: "OK", source: "test", observed_ms: 1, fallen: false, limp: false, picked_up: false,
+                                   detail: Vec::new(), battery_percent: None, loop_hz: None, loop_missed: None };
+        let s = g.observe_safety(&safety).expect("a poisoned safety observation answers a stop");
+        assert!(s.is_stop_event() && !s.forward && s.reason == "ERR_GATE_ABI" && s.path == "safety");
         g.set_token(&TokenView::default());
+    }
+
+    /// 0.2.7 review: a poisoned lock stays poisoned, and the tick runs at the loop's rate; the error is logged once per
+    /// cause, not on every tick and every safety sample.
+    #[test]
+    fn the_poisoned_lock_is_logged_once() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+        assert!(!first_time(&flag));
     }
 }

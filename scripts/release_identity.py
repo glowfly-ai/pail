@@ -133,9 +133,12 @@ def block(identity, kind):
         elif kind == 'verify':
             body = (f"```sh\npython3 {folder}/scripts/verify_release.py \\\n"
                     f"  --root {folder} \\\n  --manifest {names['core']}.manifest.json \\\n"
-                    f"  --zip {names['core']} \\\n  --expected-release {release}\n```\n\n"
-                    "Obtain the manifest through a trusted channel. The evaluation launcher checks\n"
-                    "its image lock before starting services; checksums alone do not authenticate a publisher.")
+                    f"  --zip {names['core']} \\\n  --expected-release {release} \\\n"
+                    '  --expected-fingerprint "${PAIL_EXPECTED_FINGERPRINT:?Obtain the fingerprint independently from the publisher}"\n```\n\n'
+                    "Obtain the manifest through a trusted channel. Set `PAIL_EXPECTED_FINGERPRINT` to the\n"
+                    "fingerprint published outside every archive (above); the command refuses an unset or empty\n"
+                    "value. The evaluation launcher checks its image lock before starting services; checksums\n"
+                    "alone do not authenticate a publisher.")
         else:
             raise ValueError('Unknown identity block')
         return f'<!-- release-identity:{kind}:start -->\n{body}\n<!-- release-identity:{kind}:end -->'

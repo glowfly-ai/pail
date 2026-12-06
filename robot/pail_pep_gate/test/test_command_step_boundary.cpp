@@ -85,12 +85,14 @@ struct Preview12Probe {
     c.clock_skew_ms = clock_skew_ms;   // a negative tolerance is a clock fault for the step timer and for decide() alike
     node.stop_worker_.reset();   // both workers are bound to the provider they were built with
     node.fatal_worker_.reset();
+    node.step_worker_.reset();   // 0.2.7: the step report worker too
     node.session_ = std::make_unique<GateSession>(c, p, Keyring{});
     auto provider = std::make_unique<RecordingProvider>(); auto *observed = provider.get();
     observed->serve_token = serve_token; observed->lookup_delay_ms = lookup_delay_ms;
     node.token_provider_ = std::move(provider);
     node.stop_worker_ = std::make_unique<StopReportWorker>(*node.token_provider_, StopReportWorker::Hooks{});
     node.fatal_worker_ = std::make_unique<FatalReportWorker>(*node.token_provider_, FatalReportWorker::Hooks{});
+    node.step_worker_ = std::make_unique<StepReportWorker>(*node.token_provider_, StepReportWorker::Hooks{});
     auto in = node.session_->PrepareInputs(GatePath::Command, nullptr, WallNowMs());
     in.verify_ok = true; in.token_info.chain_id = "boundary-chain"; in.token_info.token_id = "boundary-token";
     in.token_info.consumption_key = "boundary-key"; in.token_info.max_duration_sec = duration;
@@ -99,7 +101,7 @@ struct Preview12Probe {
     node.session_->ApplyDecision(d, in);
     return observed;
   }
-  static void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }  // a stop report leaves through its worker
+  static void settle() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }  // a stop or step report leaves through its worker
   static bool ended_once(PepGateNode &node, RecordingProvider *p, const char *name) {
     const bool ok = p->completions() == 1 && p->done_reports() == 1 && p->duration_violations() == 0 &&
                     !node.session_->step_active() && node.session_->consumed_contains("boundary-key");

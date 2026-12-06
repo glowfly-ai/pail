@@ -116,6 +116,7 @@ def scene(sid, title):
                 CLOCK_FAILED.append(sid)
             facts['scene_event_range'] = dict(start_inclusive=mark, end_exclusive=len(L.events))
             RESULTS.append(dict(id=sid, title=title, passed=ok, error=err, facts=facts, seconds=round(time.monotonic() - started, 1)))
+            RUN.save(RESULTS)
             print(('PASS ' if ok else 'FAIL ') + sid + ' ' + title + ('' if ok else ' — ' + err), flush=True)
             settle()
         run.sid = sid

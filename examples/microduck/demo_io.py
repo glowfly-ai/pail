@@ -171,6 +171,24 @@ def line(msg):
     return (json.dumps(msg) + '\n').encode()
 
 
+def read_control_settled(read_text, attempts=4, pause=0.01):
+    """The instruction document, read again within this tick when a read fails (0.2.7): on a macOS bind mount the
+    console's atomic replace was seen torn for several ticks in a row. A whole document must be an object with `seq`;
+    after `attempts` failures the last error is raised and the caller keeps its last good instruction."""
+    last = None
+    for i in range(attempts):
+        try:
+            c = json.loads(read_text())
+            if isinstance(c, dict) and 'seq' in c:
+                return c
+            last = ValueError('control document without seq')
+        except (OSError, ValueError) as ex:
+            last = ex
+        if i + 1 < attempts:
+            time.sleep(pause)
+    raise last
+
+
 class Control:
     def __init__(self):
         self.ctl = {'seq': -1, 'mode': 'idle'}
@@ -178,10 +196,10 @@ class Control:
 
     def refresh(self):
         try:
-            c = json.loads(CONTROL.read_text())
+            c = read_control_settled(CONTROL.read_text)
         except (OSError, ValueError) as ex:
-            # on a macOS bind mount the console's atomic replace is occasionally seen torn for one
-            # tick; the next read is whole. Only a persisting failure is worth a record.
+            # read again within the tick first (read_control_settled); a failure that persists across
+            # ticks is worth a record.
             self.failures = getattr(self, 'failures', 0) + 1
             if self.failures == 4 and not self.unreadable:
                 record('control_unreadable', detail=str(ex))

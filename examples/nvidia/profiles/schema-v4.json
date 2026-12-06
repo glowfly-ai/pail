@@ -244,6 +244,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "judge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "post_stop_coast_pass_m"
+      ],
+      "properties": {
+        "post_stop_coast_pass_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 0.02,
+          "description": "Isaac matrix judge: a body that rests after a stop with no applied command, reading jitter within the classified envelope and post-stop travel at or below this many metres passes. Robot-specific; set it from your own robot's measurements. Absent: 0.001 (the reference TurtleBot3 in simulation)."
+        }
+      }
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema"

@@ -52,6 +52,8 @@ public:
   ReportOutcome ReportStopOutcome(const std::string &robot_id,const std::string &chain_id,const std::string &token_id,
       const std::string &reason_code,const std::string &detail,const std::string &report_id,
       int64_t decided_unix_ms) override;
+  ReportOutcome ReportStepCompleteOutcome(const std::string &robot_id,const std::string &chain_id,const std::string &token_id,
+      const std::string &detail,const std::string &report_id) override;
   ReportOutcome ReportFatalOutcome(const std::string&,const std::string&,const std::string&,
     const std::string&,const std::string&,const std::string&,const std::string&) override;
 

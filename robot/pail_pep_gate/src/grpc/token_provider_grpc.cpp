@@ -63,6 +63,14 @@ std::chrono::milliseconds FatalReportDeadline() {
   return std::chrono::milliseconds(ms);
 }
 
+// 0.2.7 (list row 40): the report that a step completed is sent by the step report worker, off the callback thread,
+// and resent until confirmed (step_report_worker.hpp). Its attempt carries the robot agent's forward to the issuer,
+// which took about 0.3 s on a Raspberry Pi against the 50 ms command-path deadline; nothing waits on it.
+std::chrono::milliseconds StepReportDeadline() {
+  static const int ms = EnvIntStrict("PAIL_STEP_REPORT_DEADLINE_MS", 1000, 50, 5000);
+  return std::chrono::milliseconds(ms);
+}
+
 std::string ExecutionID() {
   std::random_device random;
   static const char hex[] = "0123456789abcdef";
@@ -202,7 +210,7 @@ class GrpcTokenProvider::TokenServiceClient {
     }
     pail::token::v1::ReportDecisionResponse resp;
     grpc::ClientContext ctx;
-    SetDeadline(&ctx, fatal ? FatalReportDeadline() : RpcDeadline());
+    SetDeadline(&ctx, fatal ? FatalReportDeadline() : step_complete ? StepReportDeadline() : RpcDeadline());
     const auto status = stub_->ReportDecision(&ctx, req, &resp);
     // Confirmed only when the issuer answered and accepted. A transport failure, a
     // deadline, or accepted=false all read as "not confirmed" (H-B2: the caller must
@@ -271,6 +279,7 @@ GrpcTokenProvider::GrpcTokenProvider(std::string addr, bool core_contract) : add
   RpcDeadline();
   AttestDeadline();
   FatalReportDeadline();
+  StepReportDeadline();
   channel_ = MakeControlChannel(addr_);
   // Start the TLS connection before the first command rather than charging its
   // handshake to the real-time 50ms RPC budget. Offline startup still fails
@@ -312,6 +321,14 @@ ReportOutcome GrpcTokenProvider::ReportStopOutcome(const std::string &robot_id,c
   bool refused=false;
   const bool ok=client_->ReportDecision(robot_id,chain_id,token_id,"BLOCK",reason_code,false,false,evidence_provenance_,effective_mode_,detail,report_id,nullptr,decided_unix_ms,&refused);
   return ok?ReportOutcome::Confirmed:(refused?ReportOutcome::TerminalUnconfirmed:ReportOutcome::Retry);
+}
+
+ReportOutcome GrpcTokenProvider::ReportStepCompleteOutcome(const std::string &robot_id,const std::string &chain_id,
+    const std::string &token_id,const std::string &detail,const std::string &report_id){
+  // Both refusals end the resends: a TERMINAL_REJECTED receipt (terminal) and a named caller error (refused).
+  bool terminal=false,refused=false;
+  const bool ok=client_->ReportDecision(robot_id,chain_id,token_id,"PERMIT","OK",true,false,evidence_provenance_,effective_mode_,detail,report_id,&terminal,0,&refused);
+  return ReportOutcomeOf(ok,terminal,refused);
 }
 
 ReportOutcome GrpcTokenProvider::ReportFatalOutcome(const std::string &robot,const std::string &chain,

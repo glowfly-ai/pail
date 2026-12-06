@@ -338,8 +338,8 @@ cgroup throttling을 별도로 측정해야 하며, 관측 불가는 정상/정�
 `--recording-mode preserve`를 선택하십시오. 이 모드는 아무것도 자동으로 지우지 않으며,
 용량에 도달하면 새 관측의 기록을 멈춥니다.
 
-실물 콘솔(`hardware/console_hw.py`)은 이 용량 밖에 있습니다. 실물 콘솔이 받아 두는 로봇 쪽
-기록의 사본은 한도 없이 늘어납니다([HARDWARE.ko.md](HARDWARE.ko.md#10-경계)).
+실물 콘솔(`hardware/console_hw.py`)도 로봇 쪽 기록의 사본에 같은 세 옵션을 받습니다
+([HARDWARE.ko.md](HARDWARE.ko.md#10-경계)).
 
 ```sh
 python3 examples/tb3/demo.py start --recording-mode preserve --raw-budget-mib 2048

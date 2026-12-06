@@ -362,8 +362,8 @@ retention. Choose `--recording-mode preserve` to keep every observation of the
 run. In that mode nothing is deleted automatically, and recording of new
 observations stops when the budget is reached.
 
-The hardware console (`hardware/console_hw.py`) is outside this budget: its copy of the
-robot side's records grows without a limit ([HARDWARE.md](HARDWARE.md#10-boundaries)).
+The hardware console (`hardware/console_hw.py`) takes the same three options for its copy of the
+robot side's records ([HARDWARE.md](HARDWARE.md#10-boundaries)).
 
 ```sh
 python3 examples/tb3/demo.py start --recording-mode preserve --raw-budget-mib 2048

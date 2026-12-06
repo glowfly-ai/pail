@@ -150,6 +150,16 @@ OVER_M = math.ceil(STATE['per_call_max_m']) + 2
 OVER_S = round(round(OVER_M / STATE['cruise']['linear'], 2) + STATE.get('stop_window_s', 0.0), 2)   # the request includes the stop window
 
 
+def classify_failure(err, unreadable):
+    """A scene that failed by a timeout while the demo control file was unreadable did not measure the gate: say so
+    (0.2.7, P026-L1). Only the wait for motion to resume is relabelled, and the scene still fails; any other timeout
+    (a stop or a refusal not seen) and any other failure, a safety one above all, stays as it was."""
+    if err and err.startswith('not observed within') and 'motion resumes within the permit' in err and unreadable:
+        return ('NOT_MEASURED: the demo control file was unreadable on this host (%d control_unreadable records; macOS bind '
+                'mount, see DEMO.md section 8) — %s' % (len(unreadable), err))
+    return err
+
+
 def scene(sid, title):
     def deco(fn):
         def run():
@@ -171,6 +181,8 @@ def scene(sid, title):
                     body = ''
                 facts['http_refusal'] = dict(status=ex.code, url=getattr(ex, 'url', ''), body=body)
                 ok, err = False, 'HTTP %s refused by the console: %s' % (ex.code, body or ex.reason)
+            if not ok:
+                err = classify_failure(err, L.since(mark, event='control_unreadable'))
             steps = L.since(mark, event='clock_step')
             if steps:
                 facts['clock_steps'] = steps
@@ -192,6 +204,7 @@ def scene(sid, title):
                             'once the clock is quiet and run the judge again; see DEMO.md section 8' % drift)
             facts['scene_event_range'] = dict(start_inclusive=mark, end_exclusive=len(L.events))
             RESULTS.append(dict(id=sid, title=title, passed=ok, error=err, facts=facts, seconds=round(time.monotonic() - started, 1)))
+            RUN.save(RESULTS)
             print(('PASS ' if ok else 'FAIL ') + sid + ' ' + title + ('' if ok else ' — ' + err), flush=True)
             settle()
         run.sid = sid
