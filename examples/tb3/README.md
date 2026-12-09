@@ -93,10 +93,11 @@ not from wheel encoders; the tag and safety inputs are synthetic feeds. The cons
 local demonstration requester, not an operations dashboard.
 
 If the robot-side clock jumps (observed on Docker Desktop for macOS: a single +1.96 s
-step), the gate refuses every command with `ERR_CLOCK_DRIFT` until it restarts — by design,
-it does not re-anchor a clock that jumped. The console reports the jump and offers
-"restart robot side"; `demo_scenes.py` reports `CLOCK_PREREQUISITE_FAILED` instead of
-blaming a scene. The drift limit is not relaxed.
+step), the gate refuses every command with `ERR_CLOCK_DRIFT` and stops a held permit. Since
+0.2.8 it takes a new clock baseline after 30 s of quiet (at most three times an hour) and
+resumes only on a new token. The console reports the jump and offers "restart robot side";
+`demo_scenes.py` reports `CLOCK_PREREQUISITE_FAILED` instead of blaming a scene. The drift
+limit is not relaxed.
 
 ## Evidence, not just a green line
 

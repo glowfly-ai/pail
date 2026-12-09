@@ -50,6 +50,23 @@ service OperatorService {
   rpc ApplyLock(ApplyLockRequest) returns (LockResponse);
   rpc ReleaseLock(ReleaseLockRequest) returns (LockResponse);
   rpc ListLocks(ListLocksRequest) returns (ListLocksResponse);
+
+  // 0.2.8: the safe stops in force now. The issuer-wide state (NORMAL, SAFE_STOP or LOCKDOWN) and every robot
+  // under a robot-scoped safe stop, with when and why it was stopped. Read-only; refused with PERMISSION_DENIED to
+  // a caller the transport could not identify and to a certificate registered as a robot's. Unlock releases them.
+  rpc ListSafeStops(ListSafeStopsRequest) returns (ListSafeStopsResponse);
+}
+
+message ListSafeStopsRequest {}
+message RobotSafeStop {
+  string robot_id = 1;
+  int64 since_unix_ms = 2;   // when the robot was stopped (issuer clock)
+  string reason_code = 3;    // the reason of the report that stopped the robot
+  string report_id = 4;      // that report's id; empty when it carried none or the stop was recorded before 0.2.8
+}
+message ListSafeStopsResponse {
+  string issuer_state = 1;   // NORMAL | SAFE_STOP | LOCKDOWN
+  repeated RobotSafeStop robots = 2;  // sorted by robot_id
 }
 
 // The lock's target is deliberately NOT named robot_id: the identity-binding

@@ -47,8 +47,9 @@ ARCHITECTURES = ('arm64', 'amd64')
 # Not inputs. Release identity travels in labels: the same inputs under another release id are the same image.
 # PAIL_BUILD_JOBS is how many compilers run at once, which every builder chooses for its own memory; counting it
 # would give the publisher (1 for the gate) and a developer (2) different hashes for the same sources.
+# SOURCE_DATE_EPOCH (0.2.8) is the build day that fixes file times; the same inputs on another day are the same inputs.
 NON_INPUT_ARGS = frozenset(('PAIL_VERSION', 'PAIL_SOURCE_SHA256', 'PAIL_ISSUER_INPUT_SHA256', 'PAIL_IMAGE_INPUT_SHA256',
-                            'PAIL_BUILD_JOBS'))
+                            'PAIL_BUILD_JOBS', 'SOURCE_DATE_EPOCH'))
 COPY_FLAGS = ('--chown=', '--chmod=', '--link')
 
 

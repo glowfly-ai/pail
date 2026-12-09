@@ -9,9 +9,9 @@
   준비되면 다른 터미널에서 `evaluation.py stop-tb3 --state /tmp/hw-state`로 정지합니다
   (각 명령 앞에 `python3`). 설정은 `/tmp/hw-state/runtime/config`에 있습니다.
 - 아래 명령은 `pail-core`의 쓰기 가능한 작업 사본에서 실행합니다. Issuer 소스는 필요 없습니다.
-- 운영 PC는 `pail/issuer-eval:0.2.7`, 로봇 agent는 공개
-  `pail/core-microduck:0.2.7`, 게이트 기준 이미지는
-  `pail/core-tb3-gate:0.2.7`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
+- 운영 PC는 `pail/issuer-eval:0.2.8`, 로봇 agent는 공개
+  `pail/core-microduck:0.2.8`, 게이트 기준 이미지는
+  `pail/core-tb3-gate:0.2.8`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
   잠금 이미지 ID를 확인하고 이 게이트 기준 이미지에 vendor 드라이버를 추가합니다.
 - Mac/Linux 호스트에서 공개 네이티브 도구를 빌드합니다(Go 1.27.2+와 의존성 캐시 또는
   인터넷이 필요합니다; 임시 패키지는 자동 제거됩니다):
@@ -66,9 +66,9 @@ English (canonical): [`HARDWARE.md`](HARDWARE.md)
 - 벤더 드라이버 이미지: 운영자 PC 에서 그 게이트 이미지 위에 빌드해 로봇에 싣는다:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.7 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.8 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.7 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.8 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `ros-humble-turtlebot3-bringup`
@@ -144,7 +144,7 @@ ssh <user>@<robot> 'mkdir -p pail-hw/control && echo "{\"seq\": 0, \"instruction
 echo raised > pail-hw/control/hardware_confirmed          # 운영자의 진술, 운영자가 쓴다
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.7 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.8 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # 첫 기동 전에 한 번: 게이트의 판 바닥값(production 프로파일, 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -168,7 +168,7 @@ pail-hw/start_demo_rig.sh status
 네트워크 네임스페이스 하나를 `--cap-drop ALL` 로 공유한다. 선택 변수: `PAIL_HW_ROBOT_ID`
 (`robot-01`), `PAIL_HW_MODEL`(`waffle_pi`; 벤더 파라미터 파일 선택), `PAIL_HW_USB_PORT`
 (`/dev/ttyACM0`), `PAIL_HW_TARGET`(`sample-box`), `PAIL_HW_MAX_STEP_S`(`30`, 플래너가 절대 넘지 않는
-정책의 스텝 한도), `PAIL_HW_PROFILE`(`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`(`86400`). `PAIL_HW_DEPLOYMENT_ID`(기본 미설정)를 주면 게이트·브리지가 `state/gate_status.sock`·`state/bridge_status.sock`(mode 0600)에서 로컬 상태 질의에 답하고 에이전트가 `state/agent.sock`(mode 0660)에 gRPC 자기 프로브를 연다(모두 uid/gid 10001 소유). 파일 모드는 첫 층일 뿐이다 — 에이전트 리스너는 Northbound·Token·Operator 서비스도 나르고, `ProbeSelf` 자체는 커널 peer UID 가 에이전트 소유자거나 root 인 호출자에게만 답한다. 어느 리스너가 어느 서비스를 나르고 각 메서드가 무엇을 검사하는지는 [`spec/ROBOT_OPERATIONS.md`](../../spec/ROBOT_OPERATIONS.ko.md) §2 에 있다. 소멸자 없이 죽은 노드(`docker rm -f`, SIGKILL)는 소켓 파일을 남기는데, 다음 기동은 같은 uid 소유의 소켓이면서 아무도 듣지 않을 때만 인수하고(로그 `RO_STATUS: stale endpoint reclaimed`) 살아 있거나 남의 것이면 78로 거부한다. `start_demo_rig.sh down`은 리그의 소켓 파일을 지운다.
+정책의 스텝 한도), `PAIL_HW_PROFILE`(`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`(`86400`), `PAIL_HW_TOKEN_FETCH_MODE`(기본 미설정: 게이트의 기본 조회 방식, `per_command`: 명령마다 조회, 8절). `PAIL_HW_DEPLOYMENT_ID`(기본 미설정)를 주면 게이트·브리지가 `state/gate_status.sock`·`state/bridge_status.sock`(mode 0600)에서 로컬 상태 질의에 답하고 에이전트가 `state/agent.sock`(mode 0660)에 gRPC 자기 프로브를 연다(모두 uid/gid 10001 소유). 파일 모드는 첫 층일 뿐이다 — 에이전트 리스너는 Northbound·Token·Operator 서비스도 나르고, `ProbeSelf` 자체는 커널 peer UID 가 에이전트 소유자거나 root 인 호출자에게만 답한다. 어느 리스너가 어느 서비스를 나르고 각 메서드가 무엇을 검사하는지는 [`spec/ROBOT_OPERATIONS.md`](../../spec/ROBOT_OPERATIONS.ko.md) §2 에 있다. 소멸자 없이 죽은 노드(`docker rm -f`, SIGKILL)는 소켓 파일을 남기는데, 다음 기동은 같은 uid 소유의 소켓이면서 아무도 듣지 않을 때만 인수하고(로그 `RO_STATUS: stale endpoint reclaimed`) 살아 있거나 남의 것이면 78로 거부한다. `start_demo_rig.sh down`은 리그의 소켓 파일을 지운다.
 
 첫 명령 전에 로그 셋을 읽는다:
 
@@ -186,7 +186,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT 줄: �
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.7 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.8 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -306,6 +306,13 @@ SROS2 Enforce, mTLS on, 이 꾸러미의 게이트 이미지 위에 `hardware/Do
 
 둘 다 인증이 아니다. 엔코더 거리는 바닥 주행·제동 거리가 아니고, 바퀴 띄운 판정은 바닥 주행이 아니다.
 
+**이 실행들의 조회 방식.** 이 절의 실행은 모두 게이트가 명령마다 허가증을 조회하는 방식으로 돌았다. 0.2.8 전에는
+그 방식뿐이었다. 0.2.8부터 토큰 서비스가 있는 게이트는 기본으로 명령 경로 밖에서 허가증을 조회한다
+(`CHANGELOG.md`, 0.2.8). 그 기본 방식은 이 하드웨어에서 실행하지 않았다. 위 수치를 잰 방식으로 이 안내서를
+실행하려면 리그를 `PAIL_HW_TOKEN_FETCH_MODE=per_command`로 시작한다(`start_demo_rig.sh`가 이 값을 게이트에
+`PAIL_TOKEN_FETCH_MODE`로 넘기고 `restart-gate`를 위해 기록해 둔다). 게이트의 기동 줄
+`PAIL_GATE_TOKEN_FETCH mode=…`가 적용된 방식을 보여 준다.
+
 | 확인 | 확립된 것 | 출처 |
 |---|---|---|
 |<!-- hw-measurements:begin table --> 전체 판정기(13 장면, 6절) | 독립 실행 3회 모두 13/13; 소요 시간 미기록 | 독립(0.2.0-preview.45 꾸러미): 13/13 x3 |
@@ -343,7 +350,7 @@ Issuer의 권한 취소가 아니다. 정상 stop/cancel로 옛 권한을 정리
 | `up` 이 `REFUSED` 를 찍고 78 로 끝남 | 배치 진술 없음 | 확인한 뒤 `raised` 또는 `clear-floor` 를 직접 쓴다 |
 | `RIG_UP` 인데 콘솔에 `pose` 행이 없음 | 드라이버나 엔코더 관측자가 아직 안 떴거나 `/joint_states` 가 발행되지 않음 | `docker logs pailhw-base`, `docker logs pailhw-robot`; 관측자는 1 s 무데이터 뒤 `encoders_stale` 을 찍는다 |
 | 첫 명령이 `ERR_NO_TOKEN` 거부 뒤 허가됨 | 로컬 agent RPC(이 구성은 50ms), 캐시 또는 상류 상태가 준비되지 않음 | 없음; 기록될 뿐 계획의 결함이 아니다 |
-| 모든 명령이 `ERR_CLOCK_DRIFT` 거부 | 게이트가 시계를 고정한 뒤 로봇 벽시계가 뛰었다(NTP) | `로봇 쪽 재시작`(게이트 재시작); 임계값은 절대 넓히지 않는다 |
+| 모든 명령이 `ERR_CLOCK_DRIFT` 거부 | 게이트가 시계를 고정한 뒤 로봇 벽시계가 뛰었다(NTP) | 기다린다: 30초 동안 조용하면 게이트가 새 기준을 잡고(한 시간에 세 번까지) 다음 계획은 새 토큰으로 움직인다. 또는 `로봇 쪽 재시작`(게이트 재시작). 임계값은 절대 넓히지 않는다 |
 | 게이트 로그 `attest UNKNOWN_MEASUREMENT` | 이슈어가 attestation off 로 돈다(데모 설정); 정보성 | 없음 |
 | 기동 시 `keyring bundle` 거부 | 데모의 8시간 번들이 만료됐거나 남은 유효기간이 `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`를 넘는다 | `evaluation.py tb3` 을 다시 돌려 새 번들을 만들고 `keys/keyring_bundle.json` 복사 |
 | 콘솔 `gate did not report preflight within 120 s` | 느린 로봇의 SROS2 디스커버리 | `docker logs pailhw-gate`; `로봇 쪽 재시작` 을 다시 |

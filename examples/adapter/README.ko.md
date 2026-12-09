@@ -224,6 +224,20 @@ ISSUER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["images"
 서명된 키링 번들을 씁니다. 컨테이너 안에서는 compose 파일이 같은 변수를 설정하므로 3절에는
 추가 설정이 없었습니다.
 
+## 플래너 쪽 도우미 예제
+
+어댑터의 플래너 쪽에서 쓰는 작은 읽기 전용 예제 세 개입니다. 어느 것도 명령을 보내거나 이동을
+허가하지 않으며, 모든 명령은 여전히 게이트가 판정합니다. 단위 시험이 옆에 있습니다(이 디렉터리에서
+`python3 -Bm unittest discover -p 'test_*.py' -v`, C++ 시험의 빌드 명령은 `test_step_limits.cpp` 머리에 있음).
+
+- `disposition.py`: 짝이 맞는 게이트 관측을 플래너 처분(`HOLD_UNKNOWN`, `HOLD_SAFETY`, `WAIT_LINK`,
+  `NEED_REPLAN`, `WAIT_NEW_PLAN`, `WAIT_NEW_PERMIT`, `WAIT_NEW_COMMAND`, `STEP_ENDED`)으로 바꾸고,
+  속도 후보를 현재 단계의 한도로 자릅니다.
+- `plan_explanation.py`: 집행된 `ERR_NO_TOKEN` 거부를, 같은 문맥의 새 계획 조회가 취소라고 할 때만
+  "plan cancelled"로 설명합니다. 그 밖에는 원인 미확인으로 둡니다.
+- `step_limits.cpp`/`.hpp`(네임스페이스 `pail_example`): 엄격 검증한 토큰에서 현재 단계의 속도 한도를
+  읽어 `KNOWN …` 또는 `UNKNOWN <이유>`로 알립니다.
+
 ## 실행 재시작 경계
 
 게이트웨이·Issuer·집행 클라이언트는 같은 꾸러미의 버전을 함께 배치합니다. 클라이언트는 프로세스마다 새 UUID를 만들고 모든 GetActiveToken 요청에 `pail-execution-instance` 메타데이터를 보냅니다. 응답에서 같은 값이 정확히 한 번 확인되지 않으면 토큰을 사용하지 않습니다. 게이트웨이 또는 집행 프로세스가 재시작되면 이미 위임됐던 활성 계획은 종료되며 새 계획 제출이 필요합니다. 위임되지 않은 대기 계획은 유지됩니다. 로봇당 집행 프로세스 하나를 운영하며 이 기능은 중복 게이트 조정 기능이 아닙니다.

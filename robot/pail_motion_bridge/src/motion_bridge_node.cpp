@@ -33,6 +33,7 @@
 // (redundancy loss, no log). Only this one header is imported; no token or
 // crypto logic crosses the package boundary.
 #include "pail_gate/wall_clock.hpp"
+#include "pail_pep_gate/latency_trace.hpp"
 
 using namespace std::chrono_literals;
 
@@ -67,9 +68,20 @@ public:
         "/pail/permit", permit_qos,
         std::bind(&MotionBridgeNode::on_permit, this, std::placeholders::_1), permit_opts);
 
+#ifdef PAIL_LATENCY_TRACE
+    safe_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+        "/safe_cmd_vel", 10,
+        [this](const geometry_msgs::msg::Twist::SharedPtr msg, const rclcpp::MessageInfo &info) {
+          trace_.t_cb = pail_pep_gate::LatencyTrace::MonoNs();
+          trace_.rx_wall_ns = info.get_rmw_message_info().received_timestamp;
+          on_safe_cmd_vel(msg);
+        });
+    PAIL_LT(pail_pep_gate::LatencyTrace::Instance().Start("bridge"));
+#else
     safe_sub_ = create_subscription<geometry_msgs::msg::Twist>(
         "/safe_cmd_vel", 10,
         std::bind(&MotionBridgeNode::on_safe_cmd_vel, this, std::placeholders::_1));
+#endif
 
     // Silence watchdog: independent of DDS deadline events so a paused (hung)
     // PEP is also caught within the observation window of 2x deadline.
@@ -238,8 +250,22 @@ private:
       return;
     }
     drive_pub_->publish(*msg);
+#ifdef PAIL_LATENCY_TRACE
+    {
+      trace_.kind = 3;
+      trace_.t_pub = pail_pep_gate::LatencyTrace::MonoNs();
+      trace_.wall_at_cb_ns = pail_pep_gate::LatencyTrace::WallNs();
+      trace_.linear_x = msg->linear.x;
+      pail_pep_gate::LatencyTrace::Instance().Push(trace_);
+      trace_ = pail_pep_gate::TraceRec{};
+    
+    }
+#endif
     note_output(*msg);
   }
+#ifdef PAIL_LATENCY_TRACE
+  pail_pep_gate::TraceRec trace_{};  // G61: the message being forwarded
+#endif
 
 
   void note_output(const geometry_msgs::msg::Twist&v){

@@ -430,3 +430,13 @@ func (h *Hold) Shutdown(ctx context.Context) {
 	h.mu.Unlock()
 	h.end()(ctx, "shutdown")
 }
+
+// StopAfterShutdown (0.2.8, list row 36): the last Stop, after the calls in flight at shutdown had their time.
+// A command still in flight at the first Stop may have taken effect after it; this one is sent after those calls
+// ended or the shutdown's bound passed, with whatever session is still held (none, normally).
+func (h *Hold) StopAfterShutdown(ctx context.Context) {
+	h.mu.Lock()
+	sid := h.id
+	h.mu.Unlock()
+	h.stop(ctx, sid, "after_shutdown")
+}

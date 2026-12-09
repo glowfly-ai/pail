@@ -89,6 +89,11 @@ class OperatorServiceStub:
                 request_serializer=operator__service__pb2.ListLocksRequest.SerializeToString,
                 response_deserializer=operator__service__pb2.ListLocksResponse.FromString,
                 _registered_method=True)
+        self.ListSafeStops = channel.unary_unary(
+                '/pail.operator.v1.OperatorService/ListSafeStops',
+                request_serializer=operator__service__pb2.ListSafeStopsRequest.SerializeToString,
+                response_deserializer=operator__service__pb2.ListSafeStopsResponse.FromString,
+                _registered_method=True)
 
 
 class OperatorServiceServicer:
@@ -164,6 +169,15 @@ class OperatorServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ListSafeStops(self, request, context):
+        """0.2.8: the safe stops in force now. The issuer-wide state (NORMAL, SAFE_STOP or LOCKDOWN) and every robot
+        under a robot-scoped safe stop, with when and why it was stopped. Read-only; refused with PERMISSION_DENIED to
+        a caller the transport could not identify and to a certificate registered as a robot's. Unlock releases them.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_OperatorServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -196,6 +210,11 @@ def add_OperatorServiceServicer_to_server(servicer, server):
                     servicer.ListLocks,
                     request_deserializer=operator__service__pb2.ListLocksRequest.FromString,
                     response_serializer=operator__service__pb2.ListLocksResponse.SerializeToString,
+            ),
+            'ListSafeStops': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListSafeStops,
+                    request_deserializer=operator__service__pb2.ListSafeStopsRequest.FromString,
+                    response_serializer=operator__service__pb2.ListSafeStopsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -382,6 +401,33 @@ class OperatorService:
             '/pail.operator.v1.OperatorService/ListLocks',
             operator__service__pb2.ListLocksRequest.SerializeToString,
             operator__service__pb2.ListLocksResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListSafeStops(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/pail.operator.v1.OperatorService/ListSafeStops',
+            operator__service__pb2.ListSafeStopsRequest.SerializeToString,
+            operator__service__pb2.ListSafeStopsResponse.FromString,
             options,
             channel_credentials,
             insecure,

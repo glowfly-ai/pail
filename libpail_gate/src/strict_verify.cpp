@@ -112,12 +112,31 @@ static bool ReadNamedEnvelopeV5(const pail::v1::ActionToken &tok, VerifiedTokenI
   return true;
 }
 
+const char *CheckTokenTimeWindow(int64_t not_before_ms, int64_t not_after_ms, int64_t clock_skew_ms, int64_t now_ms) {
+  const int64_t skew_ms = clock_skew_ms > 0 ? clock_skew_ms : 0;
+  if (not_before_ms != 0 && now_ms + skew_ms < not_before_ms) return "ERR_NOT_YET_VALID";
+  if (not_after_ms != 0 && now_ms - skew_ms > not_after_ms) return "ERR_EXPIRED";
+  return "OK";
+}
+
 bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
                                 const std::string &expected_robot_id,
                                 const Keyring &keyring,
                                 int64_t clock_skew_ms,
                                 VerifiedTokenInfo *out_info,
                                 std::string *reason_code) {
+  // DC-8: shared judgment clock (wall_clock.hpp), read once.
+  return StrictVerifyActiveTokenViewAt(tv, expected_robot_id, keyring, clock_skew_ms, WallNowMs(), out_info,
+                                       reason_code);
+}
+
+bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
+                                   const std::string &expected_robot_id,
+                                   const Keyring &keyring,
+                                   int64_t clock_skew_ms,
+                                   int64_t now_ms,
+                                   VerifiedTokenInfo *out_info,
+                                   std::string *reason_code) {
   if (out_info) *out_info = VerifiedTokenInfo{};
   if (reason_code) *reason_code = "ERR_VERIFY";
 
@@ -229,14 +248,10 @@ bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
   // Time window, widened by the bounded clock-skew allowance (D4): the issuer
   // stamps not_before/not_after on the CLOUD clock while this check runs on
   // the ROBOT clock. Skew beyond the allowance stays fail-closed.
-  const int64_t now_ms = WallNowMs();  // DC-8: shared judgment clock (wall_clock.hpp)
-  const int64_t skew_ms = clock_skew_ms > 0 ? clock_skew_ms : 0;
-  if (tok.not_before_unix_ms() != 0 && now_ms + skew_ms < tok.not_before_unix_ms()) {
-    if (reason_code) *reason_code = "ERR_NOT_YET_VALID";
-    return false;
-  }
-  if (tok.not_after_unix_ms() != 0 && now_ms - skew_ms > tok.not_after_unix_ms()) {
-    if (reason_code) *reason_code = "ERR_EXPIRED";
+  // G61: the window test lives in CheckTokenTimeWindow so that a reused check applies the same rule.
+  if (const char *window = CheckTokenTimeWindow(tok.not_before_unix_ms(), tok.not_after_unix_ms(), clock_skew_ms, now_ms);
+      std::string(window) != "OK") {
+    if (reason_code) *reason_code = window;
     return false;
   }
   if (tok.not_after_unix_ms() != 0 && tok.not_before_unix_ms() != 0 && tok.not_after_unix_ms() < tok.not_before_unix_ms()) {
@@ -263,6 +278,7 @@ bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
     out_info->action_type = static_cast<int>(tok.action_type());
     out_info->schema_version = static_cast<int>(tok.schema_version());
     out_info->not_after_unix_ms = tok.not_after_unix_ms();
+    out_info->not_before_unix_ms = tok.not_before_unix_ms();
     out_info->subgraph_snapshot_hash = tok.subgraph_snapshot_hash();
     // [OR3/X12②] Filled only here, and only after the signature check and the
     // parse have both succeeded — so by construction these come from bytes the
@@ -317,6 +333,10 @@ namespace pail_pep_gate {
 bool StrictVerifyActiveTokenView(const ActiveTokenView &, const std::string &, const Keyring &, int64_t, VerifiedTokenInfo *, std::string *) {
   return false;
 }
+bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &, const std::string &, const Keyring &, int64_t, int64_t, VerifiedTokenInfo *, std::string *) {
+  return false;
+}
+const char *CheckTokenTimeWindow(int64_t, int64_t, int64_t, int64_t) { return "ERR_VERIFY"; }
 // No sodium in the GRPC=OFF flavor. Returning empty rather than a plausible
 // digest matters: an empty consumption key is unusable as a cache key, and the
 // only path that reaches it is one where verification already returned false.

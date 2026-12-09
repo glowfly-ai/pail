@@ -14,6 +14,7 @@ import (
 	agentv1 "github.com/glowfly/pail/services/proto/agentv1"
 	operatorv1 "github.com/glowfly/pail/services/proto/operatorv1"
 	pailv1 "github.com/glowfly/pail/services/proto/pailv1"
+	robotopsv1 "github.com/glowfly/pail/services/proto/robotopsv1"
 	tokenv1 "github.com/glowfly/pail/services/proto/tokenv1"
 )
 
@@ -32,7 +33,7 @@ var extraWireFiles []protoreflect.FileDescriptor
 //	PG-01 골든 ⊆ 디스크립터 — 골든에 있는데 실물에 없으면 필드 삭제/개명
 //	PG-02 디스크립터 ⊆ 골든 — 실물에 있는데 골든에 없으면 무단 추가
 //	PG-03 메시지 안 번호 유일 — 현재 시점의 중복만 본다
-//	PG-04 순회 대상이 정확히 5파일 — 새 proto 를 추가하고 골든에 안 올리는 것을 막는다
+//	PG-04 순회 대상이 정확히 6파일 — 새 proto 를 추가하고 골든에 안 올리는 것을 막는다
 //	PG-05 reserved 양방향 — PG-01~04 넷 다 reserved 를 안 보므로 별도 관측점 (E-W1 §3.2)
 //
 // PG-05 가 여는 자리: 필드를 지우고 그 번호를 다른 타입으로 되쓰면 PG-01/02 가
@@ -49,6 +50,8 @@ func TestGCTR02_WireSchemaFrozen(t *testing.T) {
 		tokenv1.File_token_service_proto,
 		operatorv1.File_operator_service_proto,
 		agentv1.File_agent_relay_proto,
+		// 2026-12-08: robot_ops_service.proto is a public wire file since the RC23 checkpoint but was never walked here.
+		robotopsv1.File_robot_ops_service_proto,
 	}, extraWireFiles...)
 
 	// 실물 집합 구성 — 골든과 같은 행 문법으로 직렬화해 문자열 집합으로 비교한다.

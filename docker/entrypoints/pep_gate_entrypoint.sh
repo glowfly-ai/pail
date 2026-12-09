@@ -76,6 +76,20 @@ ROS_ARGS=(
   -p permit_grace_n:=${PERMIT_GRACE_N}
 )
 
+# 0.2.8 (G61, GDA): where the permit lookup happens and whether a signature check is reused. Unset = the node's
+# defaults: token_fetch_mode=auto (background when a token service is configured, else per_command), the reuse
+# following that mode, and the kept-answer age bound = permit_recheck_ms + PAIL_RPC_DEADLINE_MS.
+# PAIL_TOKEN_FETCH_MODE=per_command gives the 0.2.7 behaviour.
+if [ -n "${PAIL_TOKEN_FETCH_MODE:-}" ]; then
+  ROS_ARGS+=( -p token_fetch_mode:="${PAIL_TOKEN_FETCH_MODE}" )
+fi
+if [ -n "${PAIL_TOKEN_VERIFY_CACHE:-}" ]; then
+  ROS_ARGS+=( -p token_verify_cache:=${PAIL_TOKEN_VERIFY_CACHE} )
+fi
+if [ -n "${PAIL_TOKEN_VIEW_MAX_AGE_MS:-}" ]; then
+  ROS_ARGS+=( -p token_view_max_age_ms:=${PAIL_TOKEN_VIEW_MAX_AGE_MS} )
+fi
+
 # Optional robot-class registry selection. Empty preserves existing deployments.
 if [ -n "${PAIL_ROBOT_CLASS:-}" ]; then
   ROS_ARGS+=( -p robot_class:="${PAIL_ROBOT_CLASS}" )

@@ -425,6 +425,7 @@ func main() {
 	}
 	srv := grpc.NewServer(px.ServerOptions()...)
 	log.Printf("pail-interposer serving %s → %s (agent %s, table %s, %d methods, robot_class %s)", *listen, *upstream, *agentAddr, *tablePath, len(tb.Methods), *robotClass)
+	stopped := make(chan struct{}) // closed once the last Stop after shutdown was sent
 	go func() {
 		<-ctx.Done()
 		// Shutdown executes the safe state first: Stop, the session forgotten,
@@ -437,8 +438,16 @@ func main() {
 		case <-time.After(3 * time.Second):
 			srv.Stop()
 		}
+		// 0.2.8 (list row 36): a command still in flight at the first Stop may have taken effect after it.
+		h.StopAfterShutdown(context.Background())
+		close(stopped)
 	}()
 	if err := srv.Serve(ln); err != nil {
 		log.Printf("serve: %v", err)
+	}
+	if ctx.Err() != nil {
+		// Serve returns when GracefulStop/Stop finished; the last Stop is sent after that. Wait for it before the
+		// deferred closes take the robot connection down (review of 0.2.8 batch 2, finding 1).
+		<-stopped
 	}
 }

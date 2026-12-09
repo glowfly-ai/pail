@@ -57,6 +57,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -219,7 +220,7 @@ struct Preview12Probe {
   static void command(PepGateNode &node, const geometry_msgs::msg::Twist::SharedPtr &msg) { node.on_cmd_vel(msg); }
 };
 
-int main() {
+int main(int argc, char **argv) {
   if (sodium_init() < 0) {
     std::fprintf(stderr, "sodium_init failed\n");
     return 2;
@@ -288,7 +289,9 @@ int main() {
   }
   const std::string addr_arg = "token_service_addr:=127.0.0.1:" + std::to_string(port);
 
-  const char *args[] = {
+  // GDA (0.2.8 row 63): with a token service the gate's default lookup mode is `background`. This battery runs
+  // under the default (no argument) and under the stated 0.2.7 mode (argument `per_command`).
+  std::vector<const char *> args = {
       "test_gate_lookup_consume", "--ros-args",
       "-p", "token_provider_mode:=grpc",
       "-p", "attest_interval_s:=1",
@@ -296,7 +299,17 @@ int main() {
       "-p", "robot_id:=tb7-lookup-robot",
       "-p", kTb7PolicyFileArg,
   };
-  rclcpp::init(static_cast<int>(sizeof(args) / sizeof(args[0])), args);
+  const bool stated_per_command = argc > 1 && std::string(argv[1]) == "per_command";
+  if (argc > 1 && !stated_per_command) {
+    std::fprintf(stderr, "FAIL: unknown argument '%s' (want none or per_command)\n", argv[1]);
+    return 2;
+  }
+  if (stated_per_command) {
+    args.push_back("-p");
+    args.push_back("token_fetch_mode:=per_command");
+  }
+  std::printf("lookup mode: %s\n", stated_per_command ? "per_command (stated)" : "default");
+  rclcpp::init(static_cast<int>(args.size()), args.data());
 
   int rc = 1;
   {

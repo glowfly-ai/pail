@@ -188,6 +188,10 @@ func requesterLeftFirst(left, answered <-chan struct{}) bool {
 // errLinkSlow: the stream of a judged call did not open within the link wait.
 var errLinkSlow = errors.New("the robot link did not take the command within the link wait")
 
+// errRequesterLeft: the requester's call ended while the gate was judging it; the permitted command is not sent
+// (0.2.8, list row 36). Sending it would only be followed by the Stop of an abandoned call.
+var errRequesterLeft = errors.New("the requester's call ended before the command was sent")
+
 // unanswered reports whether a judged call ended without the robot's own
 // answer: the interposer's bound passed, or the link broke under the call. The
 // status codes of those ends are taken for that also when the robot itself
@@ -201,8 +205,10 @@ func unanswered(callCtx context.Context, callErr error) bool {
 	}
 	// The bound is enforced at both ends of the link; the far end's status can
 	// arrive before this end's context says that the bound has passed.
+	// 0.2.8 (list row 36): INTERNAL, UNKNOWN and DATA_LOSS are also what a link that broke under the call gives
+	// (a reset stream, a truncated frame); they are not taken as the robot's answer either.
 	c := status.Code(callErr)
-	return c == codes.DeadlineExceeded || c == codes.Canceled
+	return c == codes.DeadlineExceeded || c == codes.Canceled || c == codes.Internal || c == codes.Unknown || c == codes.DataLoss
 }
 
 // ServerOptions wires the proxy into a grpc.Server: raw codec + the one handler.
@@ -466,6 +472,7 @@ func (p *Proxy) judge(method string, row table.Method, ss grpc.ServerStream) err
 	// with that permit's robot session: a permit that ended since the decision, a
 	// session that could not be opened, or a gate that can no longer decide, each
 	// refuses it here.
+	var writing bool // the command's bytes may have left: from here on a failure needs a Stop (0.2.8)
 	tk, err := p.d.Hold.BeginAt(epoch)
 	if err == nil {
 		// The call to the robot is the interposer's own from here on: it does not
@@ -495,6 +502,12 @@ func (p *Proxy) judge(method string, row table.Method, ss grpc.ServerStream) err
 				cancelCall()
 				return hold.ErrPermitEnded
 			}
+			if ss.Context().Err() != nil {
+				// The requester left while the gate judged: nothing is written (0.2.8, list row 36).
+				cancelCall()
+				return errRequesterLeft
+			}
+			writing = true
 			if serr = cs.SendMsg(&req); serr != nil {
 				return serr
 			}
@@ -549,9 +562,17 @@ func (p *Proxy) judge(method string, row table.Method, ss grpc.ServerStream) err
 			return nil
 		}
 	}
+	if writing {
+		// The send failed after the command's bytes may have left (0.2.8, list row 36): nobody knows whether the
+		// robot took it, so it is stopped.
+		p.d.Log("unanswered", map[string]any{"method": method, "error": err.Error()})
+		p.d.Hold.Abandoned(context.Background(), "the send failed; the robot may have the command")
+	}
 	p.Refused.Add(1)
 	p.d.Log("refuse", map[string]any{"method": method, "why": "not forwarded: " + err.Error()})
 	switch {
+	case errors.Is(err, errRequesterLeft):
+		return refuse(codes.Canceled, "not forwarded: "+err.Error())
 	case errors.Is(err, errLinkSlow):
 		return refuse(codes.Unavailable, "not forwarded: "+err.Error())
 	case errors.Is(err, hold.ErrPermitEnded):

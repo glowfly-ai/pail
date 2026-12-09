@@ -201,7 +201,14 @@ type Guard struct {
 	// robot_id is checked against this set (D §7.1).
 	stoppedRobots map[string]bool
 	maxStopped    int // MaxStoppedRobots; a field so that a test can lower it
-	now           func() time.Time
+	// stopDetails: when and why each robot in stoppedRobots was stopped (0.2.8, list row 24).
+	stopDetails map[string]StopEntry
+	// stopReports remembers the reports (robot, report id) that stopped a robot, so that the same report
+	// delivered again after an Unlock does not stop it again (0.2.8, list row 23). It survives an Unlock (that is
+	// its purpose) and a restart (the SAFE_STOP record carries the report id). Bounded: oldest first out.
+	stopReports     map[string]bool
+	stopReportOrder []string
+	now             func() time.Time
 }
 
 // NewGuard 는 폐기 맵을 **인자로** 받는다. 옵션으로 두거나 setter 로 빼면
@@ -226,6 +233,8 @@ func NewGuard(operatorKeys, revokedKeys map[string]ed25519.PublicKey, window tim
 		seenNonces:    map[string]time.Time{},
 		stoppedRobots: map[string]bool{},
 		maxStopped:    MaxStoppedRobots,
+		stopDetails:   map[string]StopEntry{},
+		stopReports:   map[string]bool{},
 		now:           time.Now,
 	}
 }
@@ -250,11 +259,64 @@ func (g *Guard) ForgeryCount() uint64 {
 // cannot be scoped stops the issuer instead: an empty robotID (absence stays absent rather than
 // becoming a name, H-B2), a robotID no Unlock could be signed for (the canon refuses it), or a full set.
 func (g *Guard) OnForgery(reason, robotID string) (string, bool) {
+	scope, transitioned, _ := g.OnForgeryReport(reason, robotID, "", g.now().UnixMilli())
+	return scope, transitioned
+}
+
+// StopEntry is one robot-scoped safe stop: the robot, when it was stopped, the reason of the report that
+// stopped it, and that report's id (empty for a report that carried none).
+type StopEntry struct {
+	RobotID     string
+	SinceUnixMs int64
+	ReasonCode  string
+	ReportID    string
+}
+
+// MaxStopReports bounds the memory of reports that stopped a robot (list row 23).
+const MaxStopReports = 4096
+
+func stopReportKey(robotID, reportID string) string { return robotID + "\x00" + reportID }
+
+// OnForgeryReport is OnForgery for a report that may carry an id (0.2.8, list rows 23 and 24). duplicate is
+// true when this very report (robot and report id) already stopped this robot once: it stops nothing again,
+// also after an Unlock and after a restart. A report without an id, or one that names no robot, is never a
+// duplicate (the safe reading). nowMs is recorded as the time of a new robot-scoped stop.
+func (g *Guard) OnForgeryReport(reason, robotID, reportID string, nowMs int64) (scope string, transitioned, duplicate bool) {
 	if !IsForgeryReason(reason) {
-		return "", false
+		return "", false, false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if robotID != "" && reportID != "" && g.stopReports[stopReportKey(robotID, reportID)] {
+		return StopRobot, false, true
+	}
+	scope, transitioned = g.onForgeryLocked(robotID)
+	if transitioned && scope == StopRobot {
+		g.stopDetails[robotID] = StopEntry{RobotID: robotID, SinceUnixMs: nowMs, ReasonCode: reason, ReportID: reportID}
+	}
+	// Every report of a robot under its own stop is remembered, the one that stopped it and those that arrived
+	// while it was stopped (a burst): any of them delivered again after the Unlock stops nothing. Only the one that
+	// stopped it is in the journal, so the others are forgotten at a restart (the safe side: a stop).
+	if scope == StopRobot && reportID != "" {
+		g.rememberStopReportLocked(robotID, reportID)
+	}
+	return scope, transitioned, false
+}
+
+func (g *Guard) rememberStopReportLocked(robotID, reportID string) {
+	k := stopReportKey(robotID, reportID)
+	if g.stopReports[k] {
+		return
+	}
+	if len(g.stopReportOrder) >= MaxStopReports {
+		delete(g.stopReports, g.stopReportOrder[0])
+		g.stopReportOrder = g.stopReportOrder[1:]
+	}
+	g.stopReports[k] = true
+	g.stopReportOrder = append(g.stopReportOrder, k)
+}
+
+func (g *Guard) onForgeryLocked(robotID string) (string, bool) {
 	g.forgeryCount++
 	if g.state == StateLockdown {
 		return StopIssuer, false // permanent already; nothing to add
@@ -322,6 +384,41 @@ func (g *Guard) StoppedRobots() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// StopEntries lists the robot-scoped safe stops with their time, reason and report id, sorted by robot
+// (0.2.8, list row 24). A robot restored by RestoreRobots alone has only its name.
+func (g *Guard) StopEntries() []StopEntry {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]StopEntry, 0, len(g.stoppedRobots))
+	for id := range g.stoppedRobots {
+		e, ok := g.stopDetails[id]
+		if !ok {
+			e = StopEntry{RobotID: id}
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RobotID < out[j].RobotID })
+	return out
+}
+
+// RestoreRobotStops seeds the robot-scoped stops with their details, and the reports that stopped a robot,
+// from the journal replay at startup (0.2.8). reports are (robot, report id) pairs in journal order.
+func (g *Guard) RestoreRobotStops(entries []StopEntry, reports [][2]string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, e := range entries {
+		if e.RobotID != "" {
+			g.stoppedRobots[e.RobotID] = true
+			g.stopDetails[e.RobotID] = e
+		}
+	}
+	for _, r := range reports {
+		if r[0] != "" && r[1] != "" {
+			g.rememberStopReportLocked(r[0], r[1])
+		}
+	}
 }
 
 // RestoreRobots seeds the robot-scoped stops from the journal replay at startup, before the guard serves
@@ -486,6 +583,7 @@ func (g *Guard) UnlockEffect(robotID string, unixMs int64, nonce, sig []byte, ke
 	switch {
 	case g.stoppedRobots[robotID]:
 		delete(g.stoppedRobots, robotID)
+		delete(g.stopDetails, robotID)
 		return ScopeMatched, EffectRobot, nil
 	case g.state == StateSafeStop:
 		g.state = StateNormal

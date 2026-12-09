@@ -64,6 +64,7 @@ import (
 //   - token expiry needs no invalidation here: the gate validates
 //     not_before/not_after on the signed token bytes locally.
 type tokenMirror struct {
+	upstreamCalls atomic.Uint64 // G61: upstream GetActiveToken calls (latency trace tells kept from fetched)
 	execEnabled, execRequired, execPending, execBusy bool // guarded by mu
 	execID                                           string
 	execSeq                                          uint64
@@ -168,6 +169,7 @@ func (m *tokenMirror) beginUpstreamLocked() (*upstreamCall, bool) {
 	}
 	call := &upstreamCall{done: make(chan struct{}), gen: m.gen}
 	m.inflight = call
+	m.upstreamCalls.Add(1) // G61: lets the latency trace tell a kept answer from an Issuer round trip
 	return call, true
 }
 
@@ -549,7 +551,15 @@ func (p *tokenProxy) GetActiveToken(ctx context.Context, req *tokenpb.GetActiveT
 	if err != nil {
 		return nil, err
 	}
+	// G61 (0.2.8): measurement builds record this call (latency_trace_on.go); otherwise empty functions.
+	latIn, latWall := latencyTraceBegin()
+	upBefore := p.m.upstreamCalls.Load()
 	r, err := p.m.get(ctx, req)
+	served := "mirror"
+	if p.m.upstreamCalls.Load() != upBefore {
+		served = "upstream"
+	}
+	latencyTraceAgent(latIn, latWall, served, err)
 	if !p.m.executionCurrent(id) {
 		return nil, errExecutionPending
 	}

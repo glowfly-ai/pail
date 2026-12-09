@@ -38,6 +38,20 @@ struct SessionConfig {
   bool grpc_built{true};
   int permit_grace_n{3};
   int64_t clock_skew_ms{500};
+  // 0.2.8 (list row 59): a wall clock that moved by more than clock_skew_ms against the monotonic
+  // clock is refused as before (ERR_CLOCK_DRIFT, the held permit stops). The session re-anchors its
+  // baseline once no permit is held and the measured drift has stayed within
+  // clock_reanchor_band_ms for clock_reanchor_quiet_ms; the tokens held before the move are not
+  // permitted again. At most clock_reanchor_max_per_hour times per session (the one after that
+  // latches until the gate restarts). clock_reanchor_quiet_ms = 0: no re-anchor (0.2.7 behaviour).
+  // A monotonic clock that went backwards or cannot be read is never recovered.
+  int64_t clock_reanchor_quiet_ms{30000};
+  int64_t clock_reanchor_band_ms{50};
+  int clock_reanchor_max_per_hour{3};
+  // 0.2.8 review M4 (deputy decision A): a re-anchor that moves the wall clock BACK by more than this is not taken (a
+  // backward move is the one that makes expired tokens look valid again); it blocks until restart. 10000 ms is about
+  // 4.9 times the largest guest clock swing measured (2.03 s, Lima, 2026-10-09). Forward moves are not capped.
+  int64_t clock_reanchor_max_back_ms{10000};
   std::string static_target_object_id;
   std::string config_digest;
   // SK-3 : the skill registry this gate serves, for the completion
@@ -45,6 +59,17 @@ struct SessionConfig {
   // completes by its deadline only, and CompleteStep() is ignored with a detail.
   std::string skills_file;
   std::string robot_class;
+  // 0.2.8 (G61): reuse the signature check of a permit while the same bytes, signature and key id
+  // arrive under the same keyring; the validity window is checked again on every call. Only a check
+  // that passed is kept. Off by default (the C ABI adapter leaves it off).
+  bool verify_cache{false};
+};
+
+// 0.2.8 (G61): counters of the reuse store. keyring_gen counts keyrings applied since construction.
+struct VerifyCacheStats {
+  uint64_t hits{0};
+  uint64_t misses{0};
+  uint64_t keyring_gen{0};
 };
 
 struct SafetyObservation {
@@ -79,6 +104,9 @@ struct SessionOutcome {
   // record): the first decision — a recheck, a command whose lookup gave no token, or a step-timer
   // clock fault — that stops the permit. A deliverer may queue and resend exactly these.
   bool stop_record{false};
+  // 0.2.8: set on the one outcome during which the session re-anchored its wall-clock baseline
+  // ("clock=reanchored drift_ms=... count=n/max ..."); empty otherwise. The caller logs and publishes it.
+  std::string clock_notice;
 };
 
 class GateSession {
@@ -180,12 +208,22 @@ class GateSession {
   bool step_uses_elapsed() const { return step_uses_elapsed_; }
   const std::string &step_consumption_key() const { return step_consumption_key_; }
   const std::string &permit_token_id() const { return permit_token_id_; }
+  // 0.2.8 (row 58): the active step's token and the held token's skill (empty on schema <= 4), for a
+  // completion input that must name both.
+  const std::string &step_token_id() const { return step_token_id_; }
+  const std::string &held_skill() const { return held_skill_; }
   const std::string &safety_level() const { return safety_level_; }
   bool consumed_contains(const std::string &key) const { return consumed_.count(key) > 0; }
   size_t consumed_size() const { return consumed_order_.size(); }
   const SessionPolicy &policy() const { return policy_; }
   const SessionConfig &config() const { return cfg_; }
   const Keyring &keyring() const { return keyring_; }
+
+  // 0.2.8 (G61): the command-path signature check at wall time now_ms. With cfg.verify_cache off it is
+  // StrictVerifyActiveTokenViewAt; with it on, a token that passed before under the same keyring is
+  // answered from the store after the window is checked again (the answer equals the full check).
+  bool VerifyForCommandAt(const ActiveTokenView &tv, int64_t now_ms, VerifiedTokenInfo *info, std::string *reason);
+  VerifyCacheStats verify_cache_stats() const { return verify_stats_; }
 
  private:
   GateInputs BuildInputs(GatePath path, const CommandRequest *cmd, int64_t now_ms);
@@ -201,13 +239,30 @@ class GateSession {
   int64_t Now(int64_t given) const { return given > 0 ? given : WallNowMs(); }
 
   int64_t ReadElapsedNow();
+  // 0.2.8 (row 59): called before every drift measurement of a command, recheck or step timer.
+  void MaybeReanchor();
 
   SessionConfig cfg_;
   SessionPolicy policy_;
   Keyring keyring_;
+  // G61: the last permit that passed the full check, keyed by its exact bytes, signature and key id.
+  struct VerifyCacheEntry {
+    bool valid{false};
+    std::string token_bytes, signature, key_id;
+    uint64_t keyring_gen{0};
+    VerifiedTokenInfo info;
+  };
+  VerifyCacheEntry verify_cache_;
+  VerifyCacheStats verify_stats_;
   SkillRegistryView skills_;   // SK-3: empty when cfg_.skills_file is empty or failed to load
   std::string skills_error_;
   ClockBaseline clock_baseline_ = CaptureBaseline();
+  int64_t reanchor_quiet_from_ms_{-1};      // elapsed ms at which the current quiet stretch began; -1 = none
+  int64_t reanchor_quiet_drift_ms_{0};      // the drift measured when it began
+  std::deque<int64_t> reanchor_times_ms_;   // elapsed ms of the re-anchors within the last hour
+  std::string reanchor_limit_reason_{"reanchor_limit"};  // what the refusals name once limited
+  bool reanchor_limited_{false};            // the limit was reached: no more re-anchors until restart
+  mutable std::string reanchor_notice_;     // handed to the next outcome by Stamp()
 
   // ---- feeds ----
   ActiveTokenView token_view_;

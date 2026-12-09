@@ -20,6 +20,7 @@ safety adapter can write against them without reading our internals.
 | Refusal | gRPC response field | issuer | fleet manager / caller | §2 |
 | Evidence | ROS 2 topic `/pail/evidence` | reader, camera, operator UI | gate | §3 |
 | Safety state | ROS 2 topic `/pail/safety_state` | machine safety layer | gate | §4 |
+| Step completion | ROS 2 topic `/pail/step_complete` (`pail_msgs/StepComplete`, 0.2.8) | robot driver, navigation bridge | gate | `spec/SKILLS.md` `complete.signal` |
 | Stop assertion | ROS 2 topic `/pail/stop_request` | gate | machine safety adapter | §4.4 |
 | Operator plane | gRPC `OperatorService` | operator tooling | issuer | §5 |
 
@@ -32,6 +33,7 @@ shipped example shows it:
 | Refusal | tell a caller why a plan or token request was not granted, and whether to retry | issuer → fleet manager / caller | the `Denial` field of a gRPC response | `reason_code`, `disposition`, `severity`, `retry_after_ms`, two booleans | branch on `disposition`; alarm on `severity`; never retry before `retry_after_ms` | §2.6 |
 | Evidence | assert what a sensor or an operator observed about a target | reader, camera, operator UI → gate | `/pail/evidence` messages | none (the gate consumes them; the decision shows in the permit) | publish at the policy's freshness rate; grade the `source` honestly | §3.4 |
 | Safety state | publish the machine's own safety level | machine safety layer → gate | `/pail/safety_state` | none | publish continuously; a stale state is a stop | §4.2 |
+| Step completion | report that the active step is done, for a skill whose `complete.signal` is `robot_report` or `robot_report+evidence` | robot driver, navigation bridge → gate | `/pail/step_complete` with the active step's `token_id` (from `/pail/permit`) and that token's skill | the gate's `/pail/gate_state` (`BLOCK ERR_TOKEN_CONSUMED`, detail `complete:<signal>`) | send once when the step is done; a report naming another token or skill, or for a step held by a token that names no skill, is ignored; the ROS 2 gate's commands are the skill `twist`, so the registry's `twist` row must say `robot_report` (the shipped registry ends steps by duration); the publisher needs an SROS2 publish permission for the topic | `spec/SKILLS.md` |
 | Stop assertion | ask the machine to stop | gate → machine safety adapter | `/pail/stop_request` | the adapter's own acknowledgement path | stop, then stay latched until the safety layer releases | §4.4 |
 | Operator plane | unlock, revoke, read context events | operator tooling → issuer | `OperatorService` RPCs carrying a nonce | per-RPC responses | keep the nonce floor; treat events as read-only context | §5 |
 
@@ -46,6 +48,13 @@ by anything that ships is a surface nobody has tried.
 Every response that can reject carries a structured `Denial`. It is present on
 `SubmitActionPlanResponse`, `SubmitTextCommandResponse` and
 `GetPlanStatusResponse`, and it is populated whenever the status is a rejection.
+Since 0.2.8 `GetPlanStatus` also populates it for a plan the issuer ended while it
+ran (`FAILED`): the reason code of the cause (for example `ERR_WORLD_CHANGED`,
+`ERR_REVOKED_KEY_ID`, or the reason of a fatal gate report), its disposition and
+retry floor, and a detail that names what changed (for a world change, the
+mutation and its cause, such as `mutation=HUMAN_ENTER … HUMAN_IN_ZONE`). The cause
+is kept across an issuer restart. A running, completed or cancelled plan carries
+no `Denial`.
 
 These responses also carry a free-text `rejected_reason`. **Do not branch on
 it.** It is a human-readable string with no stability guarantee; the machine
@@ -397,8 +406,9 @@ integrator's, and a ROS topic is not by itself a safety function.
 
 <!-- source: sdk/proto/operator_service.proto -->
 
-Six RPCs, all issuer-side: `Unlock`, `RevokeIssuerKey`, `IngestContextEvent`, and
-the lock register's `ApplyLock`, `ReleaseLock` and `ListLocks`. Robots and the
+Seven RPCs, all issuer-side: `Unlock`, `RevokeIssuerKey`, `IngestContextEvent`,
+the lock register's `ApplyLock`, `ReleaseLock` and `ListLocks`, and `ListSafeStops`
+(0.2.8, section 5.2). Robots and the
 gate never see any of them. This section gives the message tables of the first
 three; the lock register's messages and ownership rules are written in the
 comments of the shipped `.proto`.
@@ -507,9 +517,18 @@ for a stop recorded by a release before 0.2.6. What an `Unlock` does depends on 
 
 A robot stopped while the issuer is stopped too therefore needs two commands. When robots remain
 stopped after an accepted `Unlock`, the detail ends with `; N robot(s) still under a safe stop`.
-No RPC lists the stopped robots: the journal does (`SAFE_STOP` records with `scope: robot`, less
-the `OPERATOR_UNLOCK` records with `unlock_effect: robot`), and a refused plan carries
-`scope=robot` in its denial detail. A stop does not cancel the robot's plan. If its cause is still
+`ListSafeStops` (0.2.8) lists the stops in force: the issuer-wide state (`NORMAL`, `SAFE_STOP`
+or `LOCKDOWN`) and, per stopped robot, `robot_id`, `since_unix_ms`, `reason_code` and the
+`report_id` of the report that stopped it (empty for a stop recorded before 0.2.8). It is refused with `PERMISSION_DENIED` to a caller the transport cannot identify and to
+a certificate the robot registry holds for a robot (role `robot`); `operator_cli -mode list-stops`
+prints the list and needs no operator key. (`ListLocks` does not refuse a robot's certificate.) The journal holds the
+same (`SAFE_STOP` records with `scope: robot`, less the `OPERATOR_UNLOCK` records with
+`unlock_effect: robot`), and a refused plan carries `scope=robot` in its denial detail. The same
+report — the same robot and `report_id` — delivered again after the `Unlock` (a retry, or a resend
+after the robot agent restarted) does not stop the robot again (0.2.8), also after a restart of
+the issuer. The same holds for reports that arrived while the robot was already stopped (a burst),
+until the issuer restarts: only the report that stopped it is in the journal. A new report, or one
+without a `report_id`, stops it. A stop does not cancel the robot's plan. If its cause is still
 there after the `Unlock` — the plan's tokens are signed under a key the robot no longer trusts, or
 robot and issuer disagree on the token schema — the next command is reported again and the robot
 is stopped again: cancel the plan or repair the cause first. Stops are journal records and are

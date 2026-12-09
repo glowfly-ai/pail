@@ -33,6 +33,45 @@ bool GateSession::TrustExpired() const {
   return keyring_.expires_at_unix > 0 && WallNowMs() / 1000 >= static_cast<int64_t>(keyring_.expires_at_unix);
 }
 
+bool GateSession::VerifyForCommandAt(const ActiveTokenView &tv, int64_t now_ms, VerifiedTokenInfo *info,
+                                     std::string *reason) {
+  if (!cfg_.verify_cache) {
+    return StrictVerifyActiveTokenViewAt(tv, cfg_.robot_id, keyring_, cfg_.clock_skew_ms, now_ms, info, reason);
+  }
+  if (verify_cache_.valid && verify_cache_.keyring_gen == verify_stats_.keyring_gen &&
+      verify_cache_.token_bytes == tv.action_token_bytes && verify_cache_.signature == tv.signature_bytes &&
+      verify_cache_.key_id == tv.key_id_bytes) {
+    ++verify_stats_.hits;
+    // Same bytes under the same keyring: every check before and after the window gave "pass" and
+    // gives it again; only the window depends on the time.
+    const char *window = CheckTokenTimeWindow(verify_cache_.info.not_before_unix_ms,
+                                              verify_cache_.info.not_after_unix_ms, cfg_.clock_skew_ms, now_ms);
+    if (std::string(window) == "OK") {
+      if (info) *info = verify_cache_.info;
+      if (reason) *reason = "OK";
+      return true;
+    }
+    if (info) *info = VerifiedTokenInfo{};
+    if (reason) *reason = window;
+    return false;
+  }
+  ++verify_stats_.misses;
+  VerifiedTokenInfo full;
+  std::string why;
+  const bool ok = StrictVerifyActiveTokenViewAt(tv, cfg_.robot_id, keyring_, cfg_.clock_skew_ms, now_ms, &full, &why);
+  if (ok) {
+    verify_cache_.valid = true;
+    verify_cache_.token_bytes = tv.action_token_bytes;
+    verify_cache_.signature = tv.signature_bytes;
+    verify_cache_.key_id = tv.key_id_bytes;
+    verify_cache_.keyring_gen = verify_stats_.keyring_gen;
+    verify_cache_.info = full;
+  }
+  if (info) *info = full;
+  if (reason) *reason = why;
+  return ok;
+}
+
 TrustApplyResult GateSession::PollTrust() {
   TrustApplyResult unchanged;
   unchanged.version = keyring_.bundle_version;
@@ -55,6 +94,11 @@ TrustApplyResult GateSession::PollTrust() {
   trust_seen_size_ = static_cast<int64_t>(st.st_size);
   trust_seen_mtime_ns_ = mtime_ns;
   TrustApplyResult r = ApplyPlacedBundle(&keyring_);
+  if (r.outcome == TrustApply::Applied) {
+    // G61: every answer kept under the previous keyring is void (a key may have been revoked).
+    ++verify_stats_.keyring_gen;
+    verify_cache_.valid = false;
+  }
   // The first look sees the file the keyring was loaded from: same version, Unchanged.
   // Reported as such — a refusal can only be news once something was placed.
   (void)first_look;
@@ -74,6 +118,8 @@ void GateSession::Stamp(SessionOutcome *o) const {
   o->estop_active = estop_active_;
   o->unreachable_streak = unreachable_streak_;
   o->effective_mode = policy_.gate_mode;
+  o->clock_notice.swap(reanchor_notice_);
+  reanchor_notice_.clear();
 }
 
 SessionOutcome GateSession::ObserveSafety(const SafetyObservation &obs) {
@@ -232,15 +278,54 @@ int64_t GateSession::ReadElapsedNow() {
   return now;
 }
 
+void GateSession::MaybeReanchor() {
+  if (cfg_.clock_reanchor_quiet_ms <= 0 || reanchor_limited_ || elapsed_clock_fault_ || cfg_.clock_skew_ms < 0) return;
+  const int64_t el = ElapsedNowMs();
+  if (el < 0) return;  // ReadElapsedNow() latches this fault
+  if (last_elapsed_ms_ >= 0 && el < last_elapsed_ms_) return;  // reversed: the next ReadElapsedNow() latches it (review L2)
+  const int64_t d = DriftMs(clock_baseline_);
+  if (d <= cfg_.clock_skew_ms && d >= -cfg_.clock_skew_ms) { reanchor_quiet_from_ms_ = -1; return; }
+  // A held permit is stopped by the refusal this drift causes; the quiet stretch starts after it.
+  if (permit_active_) { reanchor_quiet_from_ms_ = -1; return; }
+  const int64_t moved = d - reanchor_quiet_drift_ms_;
+  if (reanchor_quiet_from_ms_ < 0 || moved > cfg_.clock_reanchor_band_ms || moved < -cfg_.clock_reanchor_band_ms) {
+    reanchor_quiet_from_ms_ = el;
+    reanchor_quiet_drift_ms_ = d;
+    return;
+  }
+  if (el - reanchor_quiet_from_ms_ < cfg_.clock_reanchor_quiet_ms) return;
+  if (d < 0 && -d > cfg_.clock_reanchor_max_back_ms) {
+    reanchor_limit_reason_ = "reanchor_back_limit";  // latches like the hourly limit: only a restart clears it
+    reanchor_limited_ = true;
+    return;
+  }
+  while (!reanchor_times_ms_.empty() && el - reanchor_times_ms_.front() >= 3600000) reanchor_times_ms_.pop_front();
+  if (static_cast<int>(reanchor_times_ms_.size()) >= cfg_.clock_reanchor_max_per_hour) {
+    reanchor_limited_ = true;  // latches: the refusals now name the limit and only a restart clears it
+    return;
+  }
+  // The tokens held before the clock moved were judged against the old clock: never permitted again.
+  if (!permit_consumption_key_.empty()) MarkConsumed(permit_consumption_key_);
+  if (!step_consumption_key_.empty()) MarkConsumed(step_consumption_key_);
+  step_active_ = false;  // a step left over from the stop ends without a completion
+  clock_baseline_ = CaptureBaseline();
+  reanchor_times_ms_.push_back(el);
+  reanchor_quiet_from_ms_ = -1;
+  reanchor_notice_ = "clock=reanchored drift_ms=" + std::to_string(d) + " count=" + std::to_string(reanchor_times_ms_.size()) + "/" +
+                     std::to_string(cfg_.clock_reanchor_max_per_hour) + " quiet_ms=" + std::to_string(cfg_.clock_reanchor_quiet_ms) +
+                     "; the token held before the clock moved is not permitted again";
+}
+
 GateInputs GateSession::BuildInputs(GatePath path, const CommandRequest *cmd, int64_t now_ms) {
   // pep_gate_node.cpp build_inputs, line for line, minus the ROS message unpacking.
   GateInputs in;
   in.path = path;
   in.now_ms = now_ms;
+  MaybeReanchor();
   in.elapsed_now_ms = ReadElapsedNow();
   in.clock_drift_known = in.elapsed_now_ms >= 0;
   in.clock_drift_ms = DriftMs(clock_baseline_);
-  in.clock_fault = elapsed_clock_fault_reason_;
+  in.clock_fault = !elapsed_clock_fault_reason_.empty() ? elapsed_clock_fault_reason_ : reanchor_limited_ ? reanchor_limit_reason_ : "";
 
   // SEC-H02 : the trust in force, measured here on the session's own wall clock.
   in.trust_expired = TrustExpired();
@@ -313,8 +398,8 @@ GateInputs GateSession::BuildInputs(GatePath path, const CommandRequest *cmd, in
   if (path == GatePath::Command && !estop_active_ &&
       (cfg_.provider_mode == "grpc" || cfg_.use_token_service) && in.token_view.ok) {
     std::string verify_reason;
-    in.verify_ok = StrictVerifyActiveTokenView(in.token_view, cfg_.robot_id, keyring_,
-                                               cfg_.clock_skew_ms, &in.token_info, &verify_reason);
+    // G61: the same wall clock the check always read (WallNowMs), now passed in explicitly.
+    in.verify_ok = VerifyForCommandAt(in.token_view, WallNowMs(), &in.token_info, &verify_reason);
     in.verify_reason = verify_reason;
     // SK-5 : a v5 token names its skill; the registry row's feeds say
     // whether fresh evidence is required while it holds a permit (evidence_claim).
@@ -453,6 +538,17 @@ SessionOutcome GateSession::CompleteStep(int64_t now_ms, const std::string &skil
     return o;
   };
   if (!step_active_) return ignore("no active step");
+  // 0.2.8 (batch 1 review M3): no completion on a clock the gate does not trust — the expiry check below and the
+  // issuer's view of the step both depend on it. The step stays; the step timer decides on its own clock rules.
+  if (ReadElapsedNow() < 0) return ignore("clock fault (" + elapsed_clock_fault_reason_ + ")");
+  {
+    const int64_t drift = DriftMs(clock_baseline_);
+    if (cfg_.clock_skew_ms < 0 || drift > cfg_.clock_skew_ms || drift < -cfg_.clock_skew_ms) {
+      return ignore("clock drift " + std::to_string(drift) + " ms is beyond clock_skew_ms");
+    }
+  }
+  // A chain latched fatal here is dead whatever the robot reports (P15-H1).
+  if (fatal_latched(step_chain_id_, step_token_id_)) return ignore("the step's chain is latched fatal");
   // The robot's "done" for a step whose token has expired is not a completion: the issuer
   // must not be told to move on from a step the gate stopped permitting. The step itself is
   // left to the step timer, which knows whether this expiry is the step's own deadline.
@@ -507,6 +603,7 @@ SessionOutcome GateSession::OnStepTimer(int64_t now_ms) {
   const int64_t now = Now(now_ms);
   SessionOutcome o;
   o.path = "step";
+  MaybeReanchor();
   if (!step_active_) { Stamp(&o); return o; }
   const int64_t elapsed = ReadElapsedNow();
   const int64_t drift = DriftMs(clock_baseline_);
@@ -525,7 +622,8 @@ SessionOutcome GateSession::OnStepTimer(int64_t now_ms) {
     o.decision.stop_permit = true;
     GateInputs clock;
     clock.clock_drift_known = elapsed >= 0; clock.clock_drift_ms = drift;
-    clock.elapsed_now_ms = elapsed; clock.clock_fault = elapsed_clock_fault_reason_;
+    clock.elapsed_now_ms = elapsed;
+    clock.clock_fault = !elapsed_clock_fault_reason_.empty() ? elapsed_clock_fault_reason_ : reanchor_limited_ ? reanchor_limit_reason_ : "";
     clock.limits.clock_skew_ms = cfg_.clock_skew_ms; clock.step_active = step_active_;
     clock.step_uses_elapsed = step_uses_elapsed_; clock.step_deadline_elapsed_ms = step_deadline_elapsed_ms_;
     o.decision.detail = ClockRefusalDetail(clock) + " path=step_timer";

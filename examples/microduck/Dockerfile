@@ -7,7 +7,7 @@ FROM ${RUST_IMAGE} AS build-base
 ENV CARGO_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=2
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake pkg-config libprotobuf-dev protobuf-compiler libsodium-dev libyaml-cpp-dev \
-    libudev-dev ca-certificates git python3 && rm -rf /var/lib/apt/lists/*
+    libudev-dev ca-certificates git python3 && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
 WORKDIR /src
 COPY examples/common/collect_cargo_licenses.py /collect_cargo_licenses.py
 COPY examples/common/license-notices /license-notices
@@ -64,7 +64,9 @@ FROM python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d981
 # the pinned base predates, and naming an installed package upgrades exactly that package. No general upgrade runs.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libprotobuf32t64 libsodium23 libyaml-cpp0.8 libudev1 ca-certificates \
-    protobuf-compiler openssl zlib1g libc6=2.41-12+deb13u5 libc-bin=2.41-12+deb13u5 && rm -rf /var/lib/apt/lists/*
+    protobuf-compiler openssl zlib1g libc6=2.41-12+deb13u5 libc-bin=2.41-12+deb13u5 && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+# 0.2.8: with SOURCE_DATE_EPOCH set, pip writes hash-checked byte code, the same for two builds of the same inputs.
+ARG SOURCE_DATE_EPOCH
 RUN /usr/local/bin/python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 LD_LIBRARY_PATH=/opt/pail/lib
 RUN pip install --no-cache-dir grpcio==1.83.0 grpcio-tools==1.83.0 protobuf==7.35.1 pynacl==1.6.0 pyyaml==6.0.2

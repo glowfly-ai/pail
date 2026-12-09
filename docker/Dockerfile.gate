@@ -25,6 +25,9 @@ COPY sdk/proto ./proto
 # read its own image's files. Widen BEFORE colcon build.
 RUN chmod -R go+rX /opt/pail_ws/src /opt/pail_ws/proto /opt/libpail_gate
 
+# 0.2.8: the install logs and the ldconfig cache are removed in the same step, so two builds of the same inputs
+# give the same layer. SOURCE_DATE_EPOCH (build_runtime.py) makes Python byte-code headers independent of the day.
+ARG SOURCE_DATE_EPOCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake procps libbrotli1 \
     pkg-config \
@@ -34,17 +37,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libyaml-cpp-dev \
   && . /etc/os-release && case "$VERSION_CODENAME" in jammy) f=1.0.9-2ubuntu0.1;; noble) f=1.1.0-2ubuntu0.1;; *) echo "no patched libbrotli1 version is recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libbrotli1)" ge "$f" \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
 
 # ON by default here: the end-to-end path (token_provider_mode=grpc) needs the
 # grpc++ stubs. Build with OFF to reproduce the no-grpc gate.
 ARG PAIL_ENABLE_GRPC=ON
 ARG PAIL_BUILD_JOBS=2
 
+# 0.2.8: BuildKit's per-build TRACEPARENT would land in colcon's environment snapshot, and colcon and CMake name
+# their bookkeeping after the build time. The build tree stays (the image's CTest runs from it); those files go.
 RUN source /opt/ros/${ROS_DISTRO}/setup.bash \
+  && unset TRACEPARENT \
   && MAKEFLAGS="-j${PAIL_BUILD_JOBS}" colcon build --symlink-install --merge-install --executor sequential \
        --event-handlers console_direct+ \
        --cmake-args -DPAIL_ENABLE_GRPC=${PAIL_ENABLE_GRPC} \
+  && rm -rf /opt/pail_ws/log /opt/pail_ws/build/*/.cmake/api/v1/reply \
+  && rm -f /opt/pail_ws/build/*/CMakeFiles/CMakeOutput.log \
   && ls -la /opt/pail_ws/install
 
 # Narrow COPY on purpose — `COPY config /etc/pail` would bake generated key

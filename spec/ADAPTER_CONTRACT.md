@@ -300,19 +300,33 @@ the reason vocabulary is the frozen dictionary vector `spec/vectors/contract/rea
 (source: `cloud/internal/reason/reason.go`).
 
 **Time.** The gate compares the wall clock with the monotonic clock and, once their
-difference has moved more than `--clock-skew-ms` (500 ms) since the adapter started,
-refuses every command with `ERR_CLOCK_DRIFT` until the adapter restarts — by design. An
-adapter therefore needs a host whose time is **slewed**, not stepped: a VM guest agent
+difference has moved more than `--clock-skew-ms` (500 ms) since its baseline was taken,
+refuses every command with `ERR_CLOCK_DRIFT` and stops a held permit — by design. Since
+0.2.8 the gate takes a new baseline by itself when no permit is held and the measured
+difference has stayed within 50 ms for 30 s; the token held before the clock moved is not
+permitted again, so motion resumes only on a token the Issuer issues afterwards. It does so
+at most three times per hour; after that it does not re-anchor until the adapter restarts,
+and commands stay refused while the clock is off. A move of the wall clock **back** by more
+than 10 s (`clock_reanchor_max_back_ms`) is not re-anchored either and blocks until restart:
+only a backward move makes a token that has expired look valid again. Within that bound the
+risk remains: after a backward re-anchor of d seconds, a token that expired unused in the last
+d seconds passes the gate's own expiry check again (in `grpc` mode the Issuer still judges
+expiry by its own clock). The 10 s bound is about five times the largest guest clock swing we
+have measured (2.03 s). A forward move is not bounded. The
+ROS 2 gate sets these as `clock_reanchor_quiet_ms` (0 = never, as before 0.2.8),
+`clock_reanchor_band_ms`, `clock_reanchor_max_per_hour` and `clock_reanchor_max_back_ms`; a C ABI adapter uses the
+defaults. A monotonic clock that goes backwards or cannot be read is never recovered. An
+adapter still needs a host whose time is **slewed**, not stepped: a VM guest agent
 or NTP configuration that steps the clock (Lima's guest agent steps ~100 ms every ~20 s)
-reaches the bound within minutes. The deployment procedure must say how time is kept and
-that a step is followed by an adapter restart. What a clock jump requires is a restart of
-**the adapter (gate) process, not the robot**: the gate anchors its clocks only at start.
+keeps reaching the bound and is never quiet for 30 s, so it is never re-anchored. The deployment procedure must say
+how time is kept. What the limit requires is a restart of
+**the adapter (gate) process, not the robot**.
 The official examples' "restart robot side" is a broader action — it starts the whole
 robot-side container set again — and the demo text says so. A host that sleeps steps its
 clock when it wakes (Docker Desktop for macOS: one +1.96 s step observed on wake), so after
-a laptop wakes from sleep `ERR_CLOCK_DRIFT` is the expected state, the gate restart is the
-recovery, and the threshold is not relaxed for it; a deployment procedure either prevents
-sleep where the gate runs or lists "restart the gate after wake". Keep one time source where the gate runs:
+a laptop wakes from sleep `ERR_CLOCK_DRIFT` is the expected state until the gate takes its
+new baseline 30 s later (a new token is needed), and the threshold is not relaxed for it; a
+deployment procedure either prevents sleep where the gate runs or expects that pause after wake. Keep one time source where the gate runs:
 a VM that runs both a guest agent that steps its clock to the host's and an NTP client
 steps back and forth whenever the host clock is off NTP (measured ±2 s every ~10 s); check
 the host clock against NTP first. The gateway (`pail_robot_agent`) also keeps time: it
@@ -344,6 +358,20 @@ plan was accepted. `evaluation.py test-supersede` checks this on the software ri
 one thing the conformance rig's case isolation cannot show), including a gateway cut off while the
 Issuer restarts and a new plan accepted in the middle of a running step. In an earlier pre-release the window
 outlived the new plan until its own `not_after` and commands were judged under the old plan.
+
+**A safe stop.** When the Issuer stops a robot (a forgery-class report from that robot, or an
+issuer-wide stop or `LOCKDOWN`), it serves that robot no token and no window from then on: since
+0.2.8 a lookup checks the stop again right before it serves, under the robot's lock that the stop
+also takes, so a stop that lands while a lookup is under way either withholds it or comes after its
+answer, which then meets the beacon at the gateway (the gateway discards an answer that was in flight
+when the beacon arrived). A gateway that holds a window is told to put it down by the
+`AUTHORITY_WITHHELD` beacon. The beacon is sent once; since 0.2.8 a gateway that was not
+connected when it went out, or whose stream fell behind and was ended, is told as the first message
+when it subscribes again that its robot is withheld (a safe stop, `LOCKDOWN`, an operator hold, or
+a required attestation missing). A gateway cut from the Issuer keeps its window while it is
+offline, as for a new plan (an outage costs progress, not a stop): until it reconnects, a stopped
+robot can complete what its window covers, bounded by the window size (`horizon.max_steps`) and
+by the tokens' `not_after`; the completion of the step it is in is refused and its plan ends.
 
 **A different transport.** None of the above is required of a non-Microduck robot. Such an
 adapter is conformance-tested through its own backend: a class implementing the public

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <thread>
 #include "pail_pep_gate/attestation_worker.hpp"
 #include <chrono>
 #include <cmath>
@@ -30,6 +32,7 @@
 #include "pail_msgs/msg/gate_state.hpp"
 #include "pail_msgs/msg/permit.hpp"
 #include "pail_msgs/msg/safety_state.hpp"
+#include "pail_msgs/msg/step_complete.hpp"
 #include "pail_msgs/msg/stop_request.hpp"
 
 #include "yaml-cpp/yaml.h"
@@ -47,6 +50,8 @@
 #include "pail_deploy_guard/key_fingerprint.hpp"
 #endif
 #include "pail_pep_gate/config_seal_client.hpp"
+#include "pail_pep_gate/env_strict.hpp"
+#include "pail_pep_gate/latency_trace.hpp"
 #include "pail_pep_gate/control_transport.hpp"
 #include "pail_pep_gate/clock_warning_summary.hpp"
 #include "pail_pep_gate/core_contract.hpp"
@@ -119,6 +124,7 @@ YAML::Node PolicyKey(const YAML::Node &node, const char *dotted) {
 class PepGateNode final : public rclcpp::Node {
 #ifdef PAIL_PEP_GATE_UNDER_TEST
   friend struct Preview12Probe;
+  friend struct G61Probe;  // G61 (0.2.8 row 61): test/g61_node_door.hpp
 #endif
 public:
   // P15-H1: a fatal report still unconfirmed at shutdown is abandoned loudly
@@ -137,6 +143,40 @@ public:
     provider_mode_ = declare_parameter<std::string>("token_provider_mode", "notoken");
     use_token_service_ = declare_parameter<bool>("use_token_service", false);
     token_service_addr_ = declare_parameter<std::string>("token_service_addr", "127.0.0.1:50051");
+
+    // G61 (0.2.8 row 61): where the permit lookup happens. Read before any subscription or timer exists:
+    // background puts every existing callback into one group and the lookup timer into another, and runs
+    // them on a two-thread executor (main()). per_command keeps today's single group and single thread.
+    //
+    // GDA (0.2.8 row 63): the default is `auto`. It resolves once, here, to `background` when a token service
+    // is configured and to `per_command` when none is; a stated value is never changed.
+    token_fetch_mode_requested_ = declare_parameter<std::string>("token_fetch_mode", "auto");
+    if (token_fetch_mode_requested_ != "auto" && token_fetch_mode_requested_ != "per_command" &&
+        token_fetch_mode_requested_ != "background") {
+      std::fprintf(stderr,
+                   "PAIL PREFLIGHT FAIL: TOKEN_FETCH_MODE token_fetch_mode=%s (want auto|per_command|background)\n",
+                   token_fetch_mode_requested_.c_str());
+      std::fflush(stderr);
+      std::exit(pail_deploy_guard::kExitConfig);
+    }
+    const bool has_token_service = provider_mode_ == "grpc" || use_token_service_;
+    if (token_fetch_mode_requested_ == "background" && !has_token_service) {
+      std::fprintf(stderr, "PAIL PREFLIGHT FAIL: TOKEN_FETCH_MODE_NEEDS_GRPC token_fetch_mode=background has no token "
+                           "service to look up (token_provider_mode=%s)\n", provider_mode_.c_str());
+      std::fflush(stderr);
+      std::exit(pail_deploy_guard::kExitConfig);
+    }
+    token_fetch_mode_ = token_fetch_mode_requested_ == "auto" ? (has_token_service ? "background" : "per_command")
+                                                               : token_fetch_mode_requested_;
+    background_ = token_fetch_mode_ == "background";
+    // The reuse of a signature check follows the resolved mode unless it is set.
+    const bool on_when_background = background_;
+    token_verify_cache_ = declare_parameter<bool>("token_verify_cache", on_when_background);
+    locking_ = background_;
+    if (background_) {
+      cb_group_main_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+      cb_group_fetch_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    }
 
     // Basic communication contract (spec/CORE_COMM.md): one contract since 0.2.0-preview.40, no selecting setting.
     // A PAIL_CORE_COMM_CONTRACT value of any kind refuses here, before any subscription or timer (RV11: the node
@@ -323,13 +363,29 @@ public:
     } else {
       token_provider_ = std::make_unique<pail_pep_gate::NoTokenProvider>();
     }
+#ifdef PAIL_LATENCY_TRACE
+    // Measurement build: the middleware's receive time and the callback's entry, before the session lock.
     cmd_sub_ = create_subscription<geometry_msgs::msg::Twist>(
         "/cmd_vel", 10,
-        std::bind(&PepGateNode::on_cmd_vel, this, std::placeholders::_1));
+        [this](const geometry_msgs::msg::Twist::SharedPtr msg, const rclcpp::MessageInfo &info) {
+          trace_t_cb_ = pail_pep_gate::LatencyTrace::MonoNs();
+          trace_rx_wall_ = info.get_rmw_message_info().received_timestamp;
+          on_cmd_vel(msg);
+        },
+        sub_options());
+#else
+    cmd_sub_ = create_subscription<geometry_msgs::msg::Twist>(
+        "/cmd_vel", 10,
+        std::bind(&PepGateNode::on_cmd_vel, this, std::placeholders::_1), sub_options());
+#endif
 
     evidence_sub_ = create_subscription<pail_msgs::msg::Evidence>(
         "/pail/evidence", 10,
-        std::bind(&PepGateNode::on_evidence, this, std::placeholders::_1));
+        std::bind(&PepGateNode::on_evidence, this, std::placeholders::_1), sub_options());
+    // 0.2.8 (list row 58): the robot's own "done" for the active step (pail_msgs/StepComplete).
+    step_complete_sub_ = create_subscription<pail_msgs::msg::StepComplete>(
+        "/pail/step_complete", rclcpp::QoS(10).reliable(),
+        std::bind(&PepGateNode::on_step_complete, this, std::placeholders::_1), sub_options());
 
 
     gate_state_pub_ = create_publisher<pail_msgs::msg::GateState>("/pail/gate_state", 10);
@@ -376,7 +432,7 @@ public:
 
     // M3: report step completion (which consumes the token) once the step
     // deadline passes, even if the cmd_vel stream has already stopped.
-    step_timer_ = create_wall_timer(50ms, std::bind(&PepGateNode::on_step_timer, this));
+    step_timer_ = create_wall_timer(50ms, std::bind(&PepGateNode::on_step_timer, this), cb_group_main_);
 
     // M4 (LLD-v2 §2.2): permit heartbeat. Absence of /pail/permit IS the stop
     // signal — the motion bridge holds when the deadline is missed.
@@ -395,6 +451,26 @@ public:
                    "permit_recheck_ms=%d out of range [1, 2 x permit_deadline_ms = %d] — refusing to start",
                    permit_recheck_ms_, 2 * permit_deadline_ms_);
       std::exit(pail_deploy_guard::kExitConfig);
+    }
+    // G61: how old a kept lookup may be and still judge a command. The cap is one recheck period plus one
+    // lookup deadline (PAIL_RPC_DEADLINE_MS, parsed as the token provider parses it): an answer older than
+    // that has missed a lookup the timer should have made.
+    {
+      const int64_t permit_recheck_ms_plus_rpc_deadline = static_cast<int64_t>(permit_recheck_ms_) +
+                              pail_pep_gate::EnvIntStrict("PAIL_RPC_DEADLINE_MS", 50, 5, 200);
+      token_view_max_age_ms_ = declare_parameter<int64_t>("token_view_max_age_ms", permit_recheck_ms_plus_rpc_deadline);
+      if (token_view_max_age_ms_ < 1 || token_view_max_age_ms_ > permit_recheck_ms_plus_rpc_deadline) {
+        std::fprintf(stderr, "PAIL PREFLIGHT FAIL: TOKEN_FETCH_MAX_AGE token_view_max_age_ms=%lld out of range [1, "
+                             "permit_recheck_ms + PAIL_RPC_DEADLINE_MS = %lld]\n",
+                     static_cast<long long>(token_view_max_age_ms_), static_cast<long long>(permit_recheck_ms_plus_rpc_deadline));
+        std::fflush(stderr);
+        std::exit(pail_deploy_guard::kExitConfig);
+      }
+      RCLCPP_INFO(get_logger(),
+                  "PAIL_GATE_TOKEN_FETCH mode=%s verify_cache=%s max_age_ms=%lld recheck_ms=%d requested=%s",
+                  token_fetch_mode_.c_str(), token_verify_cache_ ? "true" : "false",
+                  static_cast<long long>(token_view_max_age_ms_), permit_recheck_ms_,
+                  token_fetch_mode_requested_.c_str());
     }
 
     // Expire queued velocity samples before the bridge can re-stamp an old
@@ -422,6 +498,23 @@ public:
     // Skew beyond the allowance stays fail-closed (ERR_NOT_YET_VALID/ERR_EXPIRED).
     clock_skew_ms_ = declare_parameter<int>("clock_skew_ms", 500);
     RCLCPP_INFO(get_logger(), "clock_skew_ms=%d", clock_skew_ms_);
+    // 0.2.8 (list row 59): after a wall-clock move the session re-anchors its baseline once the drift has
+    // stayed within the band for the quiet period and no permit is held; at most max_per_hour times, then
+    // only a restart clears the refusal. quiet 0 = no re-anchor (0.2.7 behaviour). A value out of range
+    // refuses startup: a clock rule that silently differs from its configuration is not a clock rule.
+    clock_reanchor_quiet_ms_ = declare_parameter<int>("clock_reanchor_quiet_ms", 30000);
+    clock_reanchor_band_ms_ = declare_parameter<int>("clock_reanchor_band_ms", 50);
+    clock_reanchor_max_per_hour_ = declare_parameter<int>("clock_reanchor_max_per_hour", 3);
+    clock_reanchor_max_back_ms_ = declare_parameter<int>("clock_reanchor_max_back_ms", 10000);
+    if (clock_reanchor_quiet_ms_ < 0 || clock_reanchor_quiet_ms_ > 600000 || clock_reanchor_band_ms_ < 1 ||
+        clock_reanchor_band_ms_ > 500 || clock_reanchor_max_per_hour_ < 1 || clock_reanchor_max_per_hour_ > 60 ||
+        clock_reanchor_max_back_ms_ < 0 || clock_reanchor_max_back_ms_ > 3600000) {
+      RCLCPP_FATAL(get_logger(), "clock_reanchor_* out of range (quiet 0..600000 ms, band 1..500 ms, max_per_hour 1..60, "
+                                 "max_back 0..3600000 ms)");
+      throw std::runtime_error("clock_reanchor parameters out of range");
+    }
+    RCLCPP_INFO(get_logger(), "clock_reanchor quiet_ms=%d band_ms=%d max_per_hour=%d max_back_ms=%d", clock_reanchor_quiet_ms_,
+                clock_reanchor_band_ms_, clock_reanchor_max_per_hour_, clock_reanchor_max_back_ms_);
 
     rclcpp::QoS permit_qos(rclcpp::KeepLast(1));
     permit_qos.best_effort();  // RELIABLE retransmits must not delay deadman detection
@@ -430,9 +523,16 @@ public:
     permit_pub_ = create_publisher<pail_msgs::msg::Permit>("/pail/permit", permit_qos);
 
     const auto hb_period = std::chrono::milliseconds(std::max(1, 1000 / std::max(1, permit_rate_hz_)));
-    permit_hb_timer_ = create_wall_timer(hb_period, std::bind(&PepGateNode::on_permit_heartbeat, this));
-    permit_recheck_timer_ = create_wall_timer(std::chrono::milliseconds(permit_recheck_ms_),
-                                              std::bind(&PepGateNode::on_permit_recheck, this));
+    permit_hb_timer_ = create_wall_timer(hb_period, std::bind(&PepGateNode::on_permit_heartbeat, this), cb_group_main_);
+    if (!background_) {
+      permit_recheck_timer_ = create_wall_timer(std::chrono::milliseconds(permit_recheck_ms_),
+                                                std::bind(&PepGateNode::on_permit_recheck, this));
+    } else {
+      // G61: the lookup timer replaces the recheck timer. It wakes every 2 ms in its own group and looks up
+      // once per permit_recheck_ms, or at once when a step has ended (fetch_now_).
+      fetch_timer_ = create_wall_timer(std::chrono::milliseconds(2), std::bind(&PepGateNode::on_fetch_tick, this),
+                                       cb_group_fetch_);
+    }
 
     // M8 (LLD-v2 §4): OEM safety-layer input + ESTOP path.
     //
@@ -465,7 +565,7 @@ public:
 
     safety_sub_ = create_subscription<pail_msgs::msg::SafetyState>(
         "/pail/safety_state", 10,
-        std::bind(&PepGateNode::on_safety_state, this, std::placeholders::_1));
+        std::bind(&PepGateNode::on_safety_state, this, std::placeholders::_1), sub_options());
 
     // D §7.6 (F-CPP-7, U-D1): observe the bridge's own report of the silence
     // window it holds motion to (seal v2 key 27). The gate's permit_deadline_ms
@@ -473,7 +573,7 @@ public:
     // for it (RA-R4) — only the bridge knows what it enforces.
     bridge_state_sub_ = create_subscription<pail_msgs::msg::BridgeState>(
         "/pail/bridge_state", 10,
-        std::bind(&PepGateNode::on_bridge_state, this, std::placeholders::_1));
+        std::bind(&PepGateNode::on_bridge_state, this, std::placeholders::_1), sub_options());
 
     // Latched so a late-joining safety_adapter still receives the stop assertion.
     rclcpp::QoS stop_qos(rclcpp::KeepLast(1));
@@ -498,7 +598,7 @@ public:
           [this]{token_provider_->ShutdownAttestation();},
           [this](std::exception_ptr){RCLCPP_ERROR(get_logger(),"periodic attestation worker failed; outcome unknown");});
         attest_timer_ = create_wall_timer(std::chrono::seconds(attest_interval_s_),
-                                          [this]{attest_worker_->Request();});
+                                          [this]{attest_worker_->Request();}, cb_group_main_);
       }
     }
 
@@ -555,8 +655,13 @@ public:
 #endif
       sc.permit_grace_n = permit_grace_n_;
       sc.clock_skew_ms = clock_skew_ms_;
+      sc.clock_reanchor_quiet_ms = clock_reanchor_quiet_ms_;
+      sc.clock_reanchor_band_ms = clock_reanchor_band_ms_;
+      sc.clock_reanchor_max_per_hour = clock_reanchor_max_per_hour_;
+      sc.clock_reanchor_max_back_ms = clock_reanchor_max_back_ms_;
       sc.static_target_object_id = static_target_object_id_;
       sc.config_digest = config_digest_;
+      sc.verify_cache = token_verify_cache_;  // G61
       // SK-3: the completion rules read the registry; without robot_class there is none
       // (S33 said so at preflight) and every step completes by its deadline.
       if (!robot_class_.empty()) {
@@ -615,7 +720,10 @@ public:
         pail_robotops::Fields ranks;for(const auto&kv:trust_rank_by_source_)ranks[kv.first]=std::to_string(kv.second);
         settings["trust_ranks_json"]=pail_robotops::JSON(ranks);
         status_settings_json_=pail_robotops::JSON(settings);status_generation_=pail_robotops::Hash("pail.robotops.component-settings/v1\n"+status_settings_json_);
-        status_timer_=create_wall_timer(std::chrono::milliseconds(20),[this](){status_server_->Poll([this](){return status_snapshot();});});
+        status_timer_=create_wall_timer(std::chrono::milliseconds(20),[this](){
+          SessionLock lock(*this);
+          status_server_->Poll([this](){return status_snapshot();});
+        },cb_group_main_);
       }catch(const std::exception&e){std::fprintf(stderr,"RO_STATUS: gate local status setup refused: %s\n",e.what());throw pail_deploy_guard::ConfigRefused("RO_STATUS: gate local status setup refused");}
     }
 
@@ -690,6 +798,9 @@ public:
     // until the robot agent confirms it. A quick resend is silent; one unconfirmed for 30 s, dropped or abandoned is logged.
     {
       pail_pep_gate::StepReportWorker::Hooks hooks;
+      // G61: the issuer serves the next token only after this report; while the gate waits for the next token
+      // (from the step's end), look up again as soon as the report is confirmed (worker thread: atomics only).
+      hooks.on_confirmed = [this](const pail_pep_gate::StepReport &, int) { on_step_report_confirmed(); };
       hooks.on_unconfirmed = [this](const pail_pep_gate::StepReport &r, int attempts) {
         RCLCPP_WARN(get_logger(), "step-complete report for token %s still unconfirmed after %d attempts (30 s) — resending; the agent lease reconciles it",
                     r.token_id.c_str(), attempts);
@@ -712,9 +823,10 @@ public:
     }
     // SEC-H02: look for a placed bundle four times a second. The look itself is a stat of
     // one file; the file is read only when its identity changed.
-    trust_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() { on_trust_timer(); });
+    trust_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() { on_trust_timer(); }, cb_group_main_);
     // Readiness is diagnostic only: it neither grants a token nor proves motion.
     io_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {
+      SessionLock lock(*this);
       const auto now_ns = pail_robotops::MonoNS();
       const auto cmd = cmd_sub_->get_publisher_count();
       const auto evidence = evidence_sub_->get_publisher_count();
@@ -728,7 +840,8 @@ public:
       RCLCPP_INFO(get_logger(),
           "PAIL_GATE_IO serving=%d cmd_publishers=%zu evidence_publishers=%zu safety_publishers=%zu safe_subscribers=%zu permit_subscribers=%zu evidence_seen=%d safety_seen=%d",
           serving, cmd, evidence, safety, safe, permit, evidence_rx_ns_ > 0, safety_rx_ns_ > 0);
-    });
+    }, cb_group_main_);
+    PAIL_LT(pail_pep_gate::LatencyTrace::Instance().Start("gate"));
     RCLCPP_INFO(get_logger(), "PAIL_GATE_READY: construction complete; no motion authorized");
   }
 
@@ -751,7 +864,7 @@ private:
       {"permit",pail_robotops::Endpoints(*this,"/pail/permit",false,permit_pub_->get_actual_qos())},
       {"evidence_age_ms",pail_robotops::Age(evidence_rx_ns_,mono)},
       {"safety_age_ms",pail_robotops::Age(safety_rx_ns_,mono)}});
-    pail_robotops::Fields result = {{"config_generation",status_generation_},{"resolved_settings_json",status_settings_json_},{"config_seal_digest",config_digest_},{"state",last_status_state_},{"reason",last_status_reason_},{"permit_active",session_->permit_active()?"true":"false"},{"step_active",session_->step_active()?"true":"false"},{"decision_seq",std::to_string(status_decision_seq_)},{"last_decision_mono_ns",std::to_string(last_decision_mono_ns_)},{"permit_publish_seq",std::to_string(status_permit_publish_seq_)},{"last_permit_mono_ns",std::to_string(status_last_permit_mono_ns_)},{"skills_seal_match",skills_file_sha256_==session_->loaded_skills_digest()?"true":"false"}};
+    pail_robotops::Fields result = {{"config_generation",status_generation_},{"resolved_settings_json",status_settings_json_},{"config_seal_digest",config_digest_},{"state",last_status_state_},{"reason",last_status_reason_},{"permit_active",session_->permit_active()?"true":"false"},{"step_active",session_->step_active()?"true":"false"},{"decision_seq",std::to_string(status_decision_seq_)},{"last_decision_mono_ns",std::to_string(last_decision_mono_ns_)},{"permit_publish_seq",std::to_string(status_permit_publish_seq_)},{"last_permit_mono_ns",std::to_string(status_last_permit_mono_ns_)},{"skills_seal_match",skills_file_sha256_==session_->loaded_skills_digest()?"true":"false"},{"token_fetch_mode",token_fetch_mode_},{"token_verify_cache",token_verify_cache_?"true":"false"},{"last_fetch_age_ms",fetched_at_mono_ns_==0?std::string("-1"):std::to_string((mono-fetched_at_mono_ns_)/1000000)},{"verify_cache_hits",std::to_string(session_->verify_cache_stats().hits)},{"verify_cache_misses",std::to_string(session_->verify_cache_stats().misses)},{"sync_fetches",std::to_string(sync_fetches_)},{"bg_fetches",std::to_string(bg_fetches_)}};
  result["io_snapshot_json"]=io;result["trust_snapshot_json"]=keyring_.loaded_trust_json;return result;
   }
   std::unique_ptr<pail_robotops::StatusServer> status_server_;
@@ -893,6 +1006,7 @@ private:
   // window later is drift, logged loudly once per distinct value, never a
   // silent re-seal (DC-12 의 정신 — 재기동이 재봉인이다).
   void on_bridge_state(const pail_msgs::msg::BridgeState::SharedPtr msg) {
+    SessionLock lock(*this);
     if (msg->deadman_window_ms <= 0) {
       return;  // pre-field publisher: absence stays absence (H-B2), never a window
     }
@@ -922,6 +1036,7 @@ private:
   // holds beside the session in step — the copy the status snapshot serves, the
   // fingerprints the config seal reports — and says what happened in one line.
   void on_trust_timer() {
+    SessionLock lock(*this);
     if (!session_) return;
     const pail_pep_gate::TrustApplyResult r = session_->PollTrust();
     if (r.outcome == pail_pep_gate::TrustApply::Applied) {
@@ -1270,8 +1385,68 @@ private:
     }
   }
 
+  // 0.2.8 (list row 59): the session re-anchored its wall-clock baseline during this outcome. Said once:
+  // logged and published as BLOCK ERR_CLOCK_DRIFT with the notice as detail — the robot still needs a new
+  // token, since the one held before the clock moved is never permitted again.
+  void publish_clock_notice(const pail_pep_gate::SessionOutcome &o) {
+    if (o.clock_notice.empty()) return;
+    RCLCPP_WARN(get_logger(), "%s", o.clock_notice.c_str());
+    publish_gate("BLOCK", "ERR_CLOCK_DRIFT", "", "", o.clock_notice);
+  }
+
+  // 0.2.8 (list row 58): the robot reports that the active step is done. Accepted only for the token of the
+  // active step and that token's skill — a late "done" of an earlier step of the same skill must not end the
+  // next one — and then only as the skill registry's complete.signal allows (GateSession::CompleteStep:
+  // robot_report, or robot_report+evidence with fresh evidence of the step's target). A completion is handled
+  // exactly as the step timer's: queued report, BLOCK ERR_TOKEN_CONSUMED with the signal as detail.
+  void on_step_complete(const pail_msgs::msg::StepComplete::SharedPtr msg) {
+    SessionLock lock(*this);
+    const std::string held_skill = session_->held_skill();
+    if (msg->token_id.empty()) {
+      RCLCPP_WARN(get_logger(), "step_complete ignored: no token_id (skill %s)", msg->skill.c_str());
+      return;
+    }
+    if (!session_->step_active() || msg->token_id != session_->step_token_id()) {
+      RCLCPP_WARN(get_logger(), "step_complete ignored: token %s is not the active step's", msg->token_id.c_str());
+      return;
+    }
+    // A token that names no skill (v4) cannot say what ends its step; the report would choose (batch 1 review M2).
+    if (held_skill.empty()) {
+      RCLCPP_WARN(get_logger(), "step_complete ignored: token %s names no skill, its step ends by its duration", msg->token_id.c_str());
+      return;
+    }
+    if (msg->skill != held_skill) {
+      RCLCPP_WARN(get_logger(), "step_complete ignored: skill %s is not the step token's skill %s", msg->skill.c_str(),
+                  held_skill.c_str());
+      return;
+    }
+    const auto o = session_->CompleteStep(now_unix_ms(), msg->skill);
+    if (o.fired) {
+      if (background_) want_next_token();  // G61: the next token is wanted now
+      report_decision(o.report_chain_id, o.report_token_id, "PERMIT", "OK",
+                      /*step_complete=*/true, /*fatal=*/false, o.decision.detail);
+      publish_gate("BLOCK", "ERR_TOKEN_CONSUMED", "", "", o.decision.detail, o.report_token_id);
+      RCLCPP_INFO(get_logger(), "step complete (%s): token %s consumed", o.decision.detail.c_str(), o.report_token_id.c_str());
+      return;
+    }
+    if (!o.decision.state.empty()) {  // refused at completion (evidence absent, stale or of another object)
+      publish_gate(o.decision.state, o.decision.reason, "", "", o.decision.detail);
+      // The refusal stopped the held permit: its report is a stop record, queued and resent (batch 1 review LM3).
+      if (o.decision.report) report_stop(o.report_chain_id, o.report_token_id, o.decision.reason, o.decision.detail);
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "step_complete ignored: %s", o.decision.detail.c_str());
+  }
+
   void on_step_timer() {
+    SessionLock lock(*this);
+    step_timer_locked();
+  }
+
+  // The step timer's body; the caller holds the session lock (on_cmd_vel, on_permit_recheck, on_fetch_tick).
+  void step_timer_locked() {
     const auto o = session_->OnStepTimer(now_unix_ms());
+    publish_clock_notice(o);
     log_gate_detail(o.decision.state, o.decision.reason, o.decision.detail, "step_timer", false);
     if (!o.fired) {
       // GC-TIME-1: clock failure stops the session heartbeat but must also
@@ -1287,6 +1462,7 @@ private:
       return;
     }
     // Step complete: the session consumed the token locally; the issuer is told the name.
+    if (background_) want_next_token();  // G61: the next token is wanted now
     report_decision(o.report_chain_id, o.report_token_id, "PERMIT", "OK",
                     /*step_complete=*/true, /*fatal=*/false,
                     o.decision.detail);  // SK-3: "complete:timeout"
@@ -1297,6 +1473,7 @@ private:
   // ---- M4 permit heartbeat (LLD-v2 §2.2) — state in the session, publication here ----
 
   void on_permit_heartbeat() {
+    SessionLock lock(*this);
     if (!session_->permit_active()) return;
     pail_msgs::msg::Permit msg;
     msg.stamp = now();
@@ -1311,12 +1488,13 @@ private:
   // [implementation contract 커밋 ②] Collection → decision → execution; the recheck predicates
   // (expiry, grace ladder, REVOKED/NO_TOKEN, world hash) live in gate_core.
   void on_permit_recheck() {
+    SessionLock lock(*this);
     // GC-TIME-1: ordinary due completion is not a constraint violation.
     // The independent recheck deadline guard still protects a stalled timer.
     const auto in = build_inputs(pail_pep_gate::GatePath::Recheck, nullptr);
     // RPC/input collection can cross the deadline. Service completion against
     // a clock sample no earlier than 'in' before deciding that older snapshot.
-    on_step_timer();
+    step_timer_locked();
     if (!session_->permit_active()) return;
     const auto d = pail_pep_gate::decide(in);
     apply(d, nullptr, in);
@@ -1786,6 +1964,7 @@ private:
   }
 
   void on_safety_state(const pail_msgs::msg::SafetyState::SharedPtr msg) {
+    SessionLock lock(*this);
     safety_rx_ns_ = pail_robotops::MonoNS();
     // D §4.1 (C-B7): the journal keeps the parsed value AND the raw string —
     // "the feed went silent" and "the feed speaks an unknown level" must stay
@@ -1857,6 +2036,7 @@ private:
   }
 
   void on_evidence(const pail_msgs::msg::Evidence::SharedPtr msg) {
+    SessionLock lock(*this);
     evidence_rx_ns_ = pail_robotops::MonoNS();
     // Use receipt time for freshness to avoid relying on upstream clocks.
     // DC-8: receipt time is a judgment input (evidence freshness) — wall clock.
@@ -1883,6 +2063,13 @@ private:
 public:
   pail_pep_gate::GateInputs build_inputs(pail_pep_gate::GatePath path,
                                          const geometry_msgs::msg::Twist *msg) {
+    return build_inputs_impl(path, msg, /*allow_fetch=*/true);
+  }
+
+  // G61: allow_fetch=false judges on the answer the session already holds (the lookup timer has just put it
+  // there). With allow_fetch=true a background command still skips the lookup while the kept answer is usable.
+  pail_pep_gate::GateInputs build_inputs_impl(pail_pep_gate::GatePath path,
+                                              const geometry_msgs::msg::Twist *msg, bool allow_fetch) {
     // AD-4: collection lives in GateSession::PrepareInputs (gate_session.cpp cites the
     // monolith line for every field). What stays here is the node's I/O: the ROS message
     // unpacking and the synchronous issuer round trip, at the monolith's positions (IR-1) —
@@ -1890,8 +2077,19 @@ public:
     // and PrepareInputs then reads that fresh view. Same `now` for both, the expiry test is
     // time-dependent.
     const int64_t now = now_unix_ms();
-    if (session_->WantsTokenFetch(path, now)) {
-      session_->SetTokenView(token_provider_->GetActiveToken(robot_id_));
+    if (session_->WantsTokenFetch(path, now) && allow_fetch &&
+        !(path == pail_pep_gate::GatePath::Command && background_ && view_usable_locked())) {
+      PAIL_LT(if (path == pail_pep_gate::GatePath::Command) trace_cur_.t_fetch0 = pail_pep_gate::LatencyTrace::MonoNs());
+      last_view_ = token_provider_->GetActiveToken(robot_id_);
+#ifdef PAIL_LATENCY_TRACE
+      if (path == pail_pep_gate::GatePath::Command) {
+        trace_cur_.t_fetch1 = pail_pep_gate::LatencyTrace::MonoNs();
+        trace_cur_.flags |= 1u;
+      }
+#endif
+      fetched_at_mono_ns_ = pail_robotops::MonoNS();
+      ++sync_fetches_;
+      session_->SetTokenView(last_view_);
     }
     pail_pep_gate::CommandRequest cmd;
     // SK-4: /cmd_vel is the primitive skill `twist` (config/skills.diff_drive_amr.yaml);
@@ -1905,7 +2103,19 @@ public:
                                    msg->angular.y * msg->angular.y +
                                    msg->angular.z * msg->angular.z);
     }
+#ifdef PAIL_LATENCY_TRACE
+    // The input collection holds the signature check (VerifyForCommandAt); its span stands for the check.
+    const uint64_t hits0 = session_->verify_cache_stats().hits;
+    if (path == pail_pep_gate::GatePath::Command) trace_cur_.t_ver0 = pail_pep_gate::LatencyTrace::MonoNs();
+    auto prepared = session_->PrepareInputs(path, msg != nullptr ? &cmd : nullptr, now_unix_ms());
+    if (path == pail_pep_gate::GatePath::Command) {
+      trace_cur_.t_ver1 = pail_pep_gate::LatencyTrace::MonoNs();
+      if (session_->verify_cache_stats().hits != hits0) trace_cur_.flags |= 2u;
+    }
+    return prepared;
+#else
     return session_->PrepareInputs(path, msg != nullptr ? &cmd : nullptr, now_unix_ms());
+#endif
   }
 
   void apply(const pail_pep_gate::GateDecision &d,
@@ -1921,6 +2131,7 @@ public:
     // envelope's otherwise; the held permit's ids for a stop record) comes back
     // on the outcome. What stays here is the I/O.
     const auto o = session_->ApplyDecision(d, in);
+    publish_clock_notice(o);
 
     if (d.hold_permit) {
       RCLCPP_WARN(get_logger(), "permit recheck unreachable (%d/%d) — holding last permit",
@@ -1930,6 +2141,7 @@ public:
 
     if (d.forward && msg != nullptr) {
       safe_pub_->publish(*msg);
+      PAIL_LT(trace_cur_.t_pub = pail_pep_gate::LatencyTrace::MonoNs());
     }
     log_gate_detail(d.state, d.reason, d.detail,
                     in.path == GatePath::Command ? "command" : "recheck");
@@ -1995,6 +2207,21 @@ public:
 
 private:
   void on_cmd_vel(const geometry_msgs::msg::Twist::SharedPtr msg) {
+    SessionLock lock(*this);
+#ifdef PAIL_LATENCY_TRACE
+    {
+      trace_cur_ = pail_pep_gate::TraceRec{};
+      trace_cur_.kind = 1;
+      trace_cur_.t_cb = trace_t_cb_ ? trace_t_cb_ : pail_pep_gate::LatencyTrace::MonoNs();
+      trace_cur_.t_lock = pail_pep_gate::LatencyTrace::MonoNs();
+      trace_cur_.rx_wall_ns = trace_rx_wall_;
+      trace_cur_.wall_at_cb_ns = pail_pep_gate::LatencyTrace::WallNs();
+      trace_cur_.linear_x = msg->linear.x;
+      trace_cur_.flags = background_ ? 8u : 0u;
+      trace_t_cb_ = 0;
+    
+    }
+#endif
     auto in = build_inputs(pail_pep_gate::GatePath::Command, msg.get());
     // GC-TIME-1: ordinary due completion is not a constraint violation. A command that arrives
     // after the step's deadline and before the 50 ms step timer's next turn would otherwise be
@@ -2003,7 +2230,7 @@ private:
     // a clock sample no earlier than 'in' (the token lookup inside build_inputs can cross the
     // deadline) — the order on_permit_recheck and the ABI tick already keep.
     if (in.step_active) {
-      on_step_timer();
+      step_timer_locked();
       if (!session_->step_active() || (in.hold.active && !session_->permit_active())) {
         // The timer call changed what 'in' describes. Either the step has ended (completed, or its
         // token expired) and this command is not forwarded under it; or the timer found a clock
@@ -2015,11 +2242,163 @@ private:
     }
     // decide step 1.5 stays as the independent guard: a step the timer could not end still blocks.
     const auto d = pail_pep_gate::decide(in);
+    PAIL_LT(trace_cur_.t_dec = pail_pep_gate::LatencyTrace::MonoNs());
     apply(d, msg.get(), in);
+#ifdef PAIL_LATENCY_TRACE
+    {
+      if (d.forward) trace_cur_.flags |= 4u;
+      std::snprintf(trace_cur_.reason, sizeof trace_cur_.reason, "%s", d.reason.c_str());
+      pail_pep_gate::LatencyTrace::Instance().Push(trace_cur_);
+    
+    }
+#endif
   }
+
+  // ---- G61 (0.2.8 row 61): the permit lookup off the command path ----
+  // One run of the lookup timer (group F). The timer wakes every 2 ms; a run looks up once per
+  // permit_recheck_ms while a permit is held, at once when a step has ended (fetch_now_), or when forced (tests).
+  // The round trip runs outside the session lock; the answer is applied and judged as the recheck judges it.
+  void on_fetch_tick() {
+    const bool force = force_fetch_.exchange(false);  // set by the test seam only
+    const int64_t now_ns = pail_robotops::MonoNS();
+    const bool requested = fetch_now_.exchange(false);
+    if (!force && !requested && now_ns - last_fetch_tick_ns_.load() < static_cast<int64_t>(permit_recheck_ms_) * 1000000LL) return;
+    last_fetch_tick_ns_.store(now_ns);
+    bool want = force || requested;
+    {
+      SessionLock lock(*this);
+      // A held permit is rechecked; a kept next token (OK, not consumed here) is kept fresh so that the first
+      // command of the next step can be judged without a lookup of its own (G61 RA-3, RA-5).
+      want = want || session_->permit_active() ||
+             (last_view_.ok && last_view_.status == "OK" && !is_consumed_locally(last_view_));
+    }
+    if (!want) return;
+#ifdef PAIL_LATENCY_TRACE
+    pail_pep_gate::TraceRec tr{}; tr.kind = 2; tr.t_fetch0 = pail_pep_gate::LatencyTrace::MonoNs();
+            trace_fetch_ = tr;
+#endif
+    const pail_pep_gate::ActiveTokenView view = token_provider_->GetActiveToken(robot_id_);
+    PAIL_LT(trace_fetch_.t_fetch1 = pail_pep_gate::LatencyTrace::MonoNs());
+    SessionLock lock(*this);
+    last_view_ = view;
+    fetched_at_mono_ns_ = pail_robotops::MonoNS();
+    ++bg_fetches_;
+    session_->SetTokenView(view);
+    const bool consumed = view.ok && is_consumed_locally(view);
+    if (view.ok && view.status == "OK" && !consumed) {
+      // The token the gate waited for is here. It waits no longer, and a lookup that was asked for while this
+      // one was under way (the completion was confirmed meanwhile) is not needed. on_step_report_confirmed
+      // reads awaiting_next_token_ and then writes fetch_now_ without the lock: when this branch runs between
+      // those two, one lookup more than needed follows, and no more than one.
+      awaiting_next_token_.store(false);
+      fetch_now_.store(false);
+    } else if (consumed) {
+      // Also a token this gate consumed without a step's end announcing it (it is already waiting otherwise).
+      awaiting_next_token_.store(true);
+    }
+    // An unanswered or refused lookup changes neither: a confirmation that arrived meanwhile has asked again.
+    const auto in = build_inputs_impl(pail_pep_gate::GatePath::Recheck, nullptr, /*allow_fetch=*/false);
+    step_timer_locked();
+    if (!session_->permit_active()) {
+#ifdef PAIL_LATENCY_TRACE
+      trace_fetch_.wall_at_cb_ns = pail_pep_gate::LatencyTrace::WallNs();
+              std::snprintf(trace_fetch_.reason, sizeof trace_fetch_.reason, "%s", view.status.c_str());
+              pail_pep_gate::LatencyTrace::Instance().Push(trace_fetch_);
+#endif
+      return;
+    }
+    const auto d = pail_pep_gate::decide(in);
+    apply(d, nullptr, in);
+#ifdef PAIL_LATENCY_TRACE
+    {
+      trace_fetch_.t_dec = pail_pep_gate::LatencyTrace::MonoNs();
+      trace_fetch_.wall_at_cb_ns = pail_pep_gate::LatencyTrace::WallNs();
+      if (session_->permit_active()) trace_fetch_.flags |= 4u;
+      std::snprintf(trace_fetch_.reason, sizeof trace_fetch_.reason, "%s", d.reason.c_str());
+      pail_pep_gate::LatencyTrace::Instance().Push(trace_fetch_);
+    
+    }
+#endif
+  }
+
+  // A step ended. From now until a lookup brings a token this gate has not consumed, the gate waits for the
+  // next token (G61 RA-5): it looks up at once, and once more when the completion report is confirmed, because
+  // the issuer serves the next token only after that report. Lock held; both values are atomics because the
+  // confirmation arrives on the step report worker's thread.
+  void want_next_token() {
+    awaiting_next_token_.store(true);
+    fetch_now_.store(true);
+  }
+  // The robot agent confirmed a completion report (step report worker thread: atomics only). Whether the
+  // end-of-step lookup has not started, is under way, came back with the consumed token or was not answered,
+  // the gate is waiting, and one lookup is asked for.
+  void on_step_report_confirmed() {
+    step_confirmations_.fetch_add(1);  // observation only (tests, diagnosis): no decision reads it
+    if (background_ && awaiting_next_token_.load()) fetch_now_.store(true);
+  }
+
+  // The kept answer may judge a command: fresh, OK, and not a token this gate consumed. Lock held.
+  bool view_usable_locked() const {
+    if (fetched_at_mono_ns_ == 0) return false;
+    if (pail_robotops::MonoNS() - fetched_at_mono_ns_ > token_view_max_age_ms_ * 1000000LL) return false;
+    if (!last_view_.ok || last_view_.status != "OK") return false;
+    return !is_consumed_locally(last_view_);
+  }
+  bool is_consumed_locally(const pail_pep_gate::ActiveTokenView &v) const {
+    return !v.action_token_bytes.empty() &&
+           session_->consumed_contains(pail_pep_gate::ConsumptionKeyHex(v.action_token_bytes));
+  }
+  rclcpp::SubscriptionOptions sub_options() const {
+    rclcpp::SubscriptionOptions o;
+    o.callback_group = cb_group_main_;  // nullptr under per_command: the node's default group, as before
+    return o;
+  }
+
+ public:
+  bool fetch_mode_background() const { return background_; }
+
+ private:
+  // Every callback that touches the session or the node state beside it takes this first (TA-14). Under
+  // per_command there is one thread and the lock does nothing.
+  struct SessionLock {
+    explicit SessionLock(PepGateNode &n) : n_(n) {
+      if (n_.locking_) n_.session_mu_.lock();
+    }
+    ~SessionLock() {
+      if (n_.locking_) n_.session_mu_.unlock();
+    }
+    SessionLock(const SessionLock &) = delete;
+    SessionLock &operator=(const SessionLock &) = delete;
+    PepGateNode &n_;
+  };
+  std::string token_fetch_mode_{"per_command"};  // the resolved mode: per_command | background
+  std::string token_fetch_mode_requested_{"auto"};  // as given: auto | per_command | background
+  bool token_verify_cache_{false};
+  int64_t token_view_max_age_ms_{150};
+  bool background_{false};
+  bool locking_{false};
+  std::mutex session_mu_;
+  rclcpp::CallbackGroup::SharedPtr cb_group_main_, cb_group_fetch_;
+  rclcpp::TimerBase::SharedPtr fetch_timer_;
+  std::atomic<bool> fetch_now_{false};
+  std::atomic<bool> force_fetch_{false};
+  std::atomic<bool> awaiting_next_token_{false};
+  std::atomic<uint64_t> step_confirmations_{0};  // completion reports the robot agent confirmed
+  // Group F only; atomic so its order across the executor's two threads does not rest on rclcpp's internal
+  // group flag (which ThreadSanitizer cannot see).
+  std::atomic<int64_t> last_fetch_tick_ns_{0};
+  pail_pep_gate::ActiveTokenView last_view_;  // lock
+  int64_t fetched_at_mono_ns_{0};             // lock
+  uint64_t sync_fetches_{0}, bg_fetches_{0};  // lock
+#ifdef PAIL_LATENCY_TRACE
+  pail_pep_gate::TraceRec trace_cur_{};    // the command being judged (group G)
+  pail_pep_gate::TraceRec trace_fetch_{};  // the timer's lookup (group F)
+  int64_t trace_t_cb_{0}, trace_rx_wall_{0};
+#endif
 
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_sub_;
   rclcpp::Subscription<pail_msgs::msg::Evidence>::SharedPtr evidence_sub_;
+  rclcpp::Subscription<pail_msgs::msg::StepComplete>::SharedPtr step_complete_sub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr safe_pub_;
   rclcpp::Publisher<pail_msgs::msg::GateState>::SharedPtr gate_state_pub_;
 
@@ -2095,6 +2474,10 @@ private:
   int permit_recheck_ms_{100};
   int permit_deadline_ms_{100};
   int clock_skew_ms_{500};
+  int clock_reanchor_quiet_ms_{30000};
+  int clock_reanchor_band_ms_{50};
+  int clock_reanchor_max_per_hour_{3};
+  int clock_reanchor_max_back_ms_{10000};
   int permit_grace_n_{3};        // AV1: consecutive unanswered rechecks tolerated
   uint32_t permit_seq_{0};
   rclcpp::Publisher<pail_msgs::msg::Permit>::SharedPtr permit_pub_;
@@ -2149,7 +2532,15 @@ int main(int argc, char **argv) {
   // std::exit inside the constructor: that path crashed with a segmentation fault
   // during rclcpp teardown on the TB3 rig (2026-09-23).
   try {
-    rclcpp::spin(std::make_shared<PepGateNode>());
+    auto node = std::make_shared<PepGateNode>();
+    if (node->fetch_mode_background()) {
+      // G61: two threads — the callbacks of group G (in order, as before) and the lookup timer of group F.
+      rclcpp::executors::MultiThreadedExecutor ex(rclcpp::ExecutorOptions(), 2);
+      ex.add_node(node);
+      ex.spin();
+    } else {
+      rclcpp::spin(node);
+    }
   } catch (const pail_deploy_guard::ConfigRefused &e) {
     std::fprintf(stderr, "PAIL STARTUP REFUSED: %s [component=pep_gate]\n", e.what());
     rclcpp::shutdown();

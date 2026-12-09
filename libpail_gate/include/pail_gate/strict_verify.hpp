@@ -126,6 +126,8 @@ struct VerifiedTokenInfo {
   std::string skill;
   std::string slot;
   int64_t not_after_unix_ms{0};  // 0 = no expiry (step-deadline fallback, M3)
+  // 0.2.8 (G61): the token's not_before, carried so a reused check can re-test the window alone.
+  int64_t not_before_unix_ms{0};
   // [AG-2/CR3] Token-embedded authorization-subgraph snapshot hash (field 61),
   // covered by the issuer signature. Empty on pre-v3 tokens.
   std::string subgraph_snapshot_hash;
@@ -198,5 +200,20 @@ bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
                                 int64_t clock_skew_ms,
                                 VerifiedTokenInfo *out_info,
                                 std::string *reason_code);
+
+// 0.2.8 (G61): the same check at an explicit wall time (StrictVerifyActiveTokenView reads WallNowMs()
+// once and calls this). Results are identical for the same now_ms.
+bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
+                                   const std::string &expected_robot_id,
+                                   const Keyring &keyring,
+                                   int64_t clock_skew_ms,
+                                   int64_t now_ms,
+                                   VerifiedTokenInfo *out_info,
+                                   std::string *reason_code);
+
+// 0.2.8 (G61): the validity window alone, in the order the full check applies it.
+// Returns "OK", "ERR_NOT_YET_VALID" or "ERR_EXPIRED". A 0 bound is not tested here (the full check
+// refuses a 0 not_after later, by ConstraintZeroReason). Negative skew clamps to 0.
+const char *CheckTokenTimeWindow(int64_t not_before_ms, int64_t not_after_ms, int64_t clock_skew_ms, int64_t now_ms);
 
 } // namespace pail_pep_gate

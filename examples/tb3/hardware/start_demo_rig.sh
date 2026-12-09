@@ -29,6 +29,9 @@
 #                           status probe on /state/{gate,bridge}_status.sock and the agent serves its
 #                           self-probe on /state/agent.sock (gate/bridge sockets 0600, agent socket 0660;
 #                           uid/gid 10001; see spec/ROBOT_OPERATIONS.md §2); unset = no gate/bridge probes
+#   PAIL_HW_TOKEN_FETCH_MODE (unset)    the gate's permit lookup mode (auto, per_command or background). Unset = the
+#                           gate's default since 0.2.8: off the command path. per_command = one lookup per command,
+#                           the mode the measurements of HARDWARE.md section 8 were taken in
 #
 # The motor driver starts only after control/hardware_confirmed records the operator's placement
 # statement: `raised` (wheels off the ground) or `clear-floor` (floor space and an immediate stop
@@ -50,6 +53,17 @@ up|restart-gate|restart-agent)
   : "${PAIL_HW_CLOUD_ADDR:?set PAIL_HW_CLOUD_ADDR to the issuer host:port}"
   : "${PAIL_HW_SERVICES_IMAGE:?set PAIL_HW_SERVICES_IMAGE}"
   : "${PAIL_HW_GATE_IMAGE:?set PAIL_HW_GATE_IMAGE}"
+  ;;
+esac
+# The gate's lookup mode is checked where a gate is started. `down`, `status` and `restart-agent` never read it:
+# a mistyped optional setting must not keep the operator from stopping the rig.
+FETCH_MODE=${PAIL_HW_TOKEN_FETCH_MODE:-}
+case "${1:-}" in
+up|restart-gate)
+  case "$FETCH_MODE" in
+    ''|auto|per_command|background) ;;
+    *) echo "REFUSED: PAIL_HW_TOKEN_FETCH_MODE=$FETCH_MODE (want auto, per_command or background)"; exit 78;;
+  esac
   ;;
 esac
 C=${PAIL_HW_CONFIG:-}
@@ -180,7 +194,7 @@ gate() {
     -e PAIL_KEYRING_BUNDLE=/etc/pail/keys/keyring_bundle.json -e PAIL_ROOT_PUBKEY_FILE=/etc/pail/keys/root_pub.b64 -e PAIL_KEYRING_STATE=/state/keyring_state.json \
     -e PAIL_TOKEN_PROVIDER_MODE=grpc -e PAIL_ROBOT_ID="$ROBOT" -e PAIL_TOKEN_SERVICE_ADDR=127.0.0.1:50051 \
     -e PAIL_PERMIT_RATE_HZ=20 -e PAIL_PERMIT_RECHECK_MS=100 -e PAIL_PERMIT_DEADLINE_MS=100 -e PAIL_PERMIT_GRACE_N=3 -e PAIL_RPC_DEADLINE_MS=50 \
-    ${STATUS_ENV[@]+"${STATUS_ENV[@]}"} \
+    ${STATUS_ENV[@]+"${STATUS_ENV[@]}"} ${FETCH_MODE:+-e PAIL_TOKEN_FETCH_MODE="$FETCH_MODE"} \
     "$G" >/dev/null
 }
 
@@ -206,8 +220,9 @@ up)
   chmod 755 "$D" "$D/control"; chmod 644 "$D/demo_hw_io.py" "$D/tb3_base_driver.launch.py" "$D/fastdds_loopback.xml" "$D/control/demo.json"
   {
     for v in PAIL_HW_CONFIG PAIL_HW_CLOUD_ADDR PAIL_HW_SERVICES_IMAGE PAIL_HW_GATE_IMAGE PAIL_HW_ROBOT_ID PAIL_HW_TARGET PAIL_HW_MODEL \
-             PAIL_HW_PARAMS_FILE PAIL_HW_USB_PORT PAIL_HW_PROFILE PAIL_HW_MAX_STEP_S PAIL_HW_KEYRING_MAX_LIFETIME_SEC PAIL_HW_DEPLOYMENT_ID; do
-      [ -n "${!v:-}" ] && printf '%s=%q\n' "$v" "${!v}"
+             PAIL_HW_PARAMS_FILE PAIL_HW_USB_PORT PAIL_HW_PROFILE PAIL_HW_MAX_STEP_S PAIL_HW_KEYRING_MAX_LIFETIME_SEC PAIL_HW_DEPLOYMENT_ID \
+             PAIL_HW_TOKEN_FETCH_MODE; do
+      [ -z "${!v:-}" ] || printf '%s=%q\n' "$v" "${!v}"
     done
   } > "$D/rig.env"
   chmod 644 "$D/rig.env"

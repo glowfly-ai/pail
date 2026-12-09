@@ -66,16 +66,19 @@ only under the permit it was decided under and with that session:
   waiting for the robot's answer for up to 60 s, and sends `Stop` again when it comes. To end a motion early,
   call `Stop`; do not rely on cancelling the call.
 - A judged call that the robot has not answered within 60 s is cancelled and the base is stopped, also while the
-  requester is still waiting; the same when a call ends with `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `CANCELLED`
-  (the interposer takes these for a call the robot did not answer, also when the robot itself answered so). A motion that takes longer than 60 s
-  needs several commands.
+  requester is still waiting; the same when a call ends with `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `CANCELLED`,
+  `INTERNAL`, `UNKNOWN` or `DATA_LOSS` (the interposer takes these for a call the robot did not answer, also when
+  the robot itself answered so; a link that broke under the call gives some of them), and when sending the
+  command failed after its bytes may have left. A motion that takes longer than 60 s needs several commands.
+- A permitted command whose requester left while the gate was judging it is not sent (`CANCELLED`).
 - A `Stop` the interposer sends — at a permit's end, after a late answer, after an abandoned or unanswered call —
   can stop a command that was permitted just before it, the first command of the next step for example. Then
   the requester has to send it again.
 - If the gate cannot be ticked or cannot take a token, or a heartbeat fails, the interposer sends `Stop` and
   refuses judged commands until the gate works again and a permitted command has a robot session again. The
   same permit resumes; no new plan is needed for that.
-- On SIGTERM or SIGINT it sends `Stop` before it exits. A crash or `SIGKILL` sends nothing: then only the
+- On SIGTERM or SIGINT it sends `Stop`, gives the calls in flight up to 3 s, and sends `Stop` once more before it
+  exits (a command in flight may have taken effect after the first one). A crash or `SIGKILL` sends nothing: then only the
   robot's own session timeout stops the base.
 
 A requester's own session calls are answered locally, so a requester cannot hold the robot's session. The

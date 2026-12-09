@@ -51,6 +51,8 @@ type fakeRobot struct {
 	events  *eventLog
 	// moveStraight answers MoveStraight when set (the fake has no such motion otherwise).
 	moveStraight bool
+	// answerErr, when set, is what SetVelocity answers after it took effect (0.2.8 cases).
+	answerErr error
 }
 
 type eventLog struct {
@@ -139,6 +141,9 @@ func (f fakeBase) SetVelocity(ctx context.Context, r *basepb.SetVelocityRequest)
 	f.gate()
 	f.lastSetVelocity.Store(proto.Clone(r).(*basepb.SetVelocityRequest))
 	f.events.add("velocity")
+	if f.answerErr != nil {
+		return nil, f.answerErr
+	}
 	return &basepb.SetVelocityResponse{}, nil
 }
 func (f fakeBase) MoveStraight(ctx context.Context, r *basepb.MoveStraightRequest) (*basepb.MoveStraightResponse, error) {

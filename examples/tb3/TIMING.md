@@ -26,6 +26,7 @@ consumer for this release. Do not mix older `pail_msgs` with the new nodes.
 | Permit heartbeat | 20 Hz (nominal 50 ms) |
 | DDS deadline / independent bridge watchdog | 100 / 200 ms; also checked at the forwarding door |
 | Gate recheck | 100 ms; inputs/RPC may consume time, so ordinary completion is serviced afterward |
+| Permit lookup | Off the command path by default since 0.2.8: every 100 ms (`permit_recheck_ms`) and at once when a step ends; a kept answer judges commands for at most 150 ms (`token_view_max_age_ms`). This default is a design value, not measured on the robot. `PAIL_HW_TOKEN_FETCH_MODE=per_command` on the hardware rig (`PAIL_TOKEN_FETCH_MODE` on a gate container) gives one lookup per command, the mode this profile was measured in |
 | Gate RPC | 50 ms to the **local agent**, not a direct factory-Wi-Fi RTT budget |
 | Agent mirror | 200 ms configuration; the upstream issuer path is separate |
 | Grace | Three consecutive recheck outcomes; not a standalone physical-stop bound |

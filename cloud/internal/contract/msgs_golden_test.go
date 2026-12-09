@@ -17,7 +17,7 @@ import (
 // ROS .msg 는 디스크립터가 없는 텍스트다 — ros_msgs.vec(손 전사)와
 // pail_ws/src/pail_msgs/msg/*.msg 원문을 직접 대조한다.
 //
-//	MG-01 파일이 정확히 6개 (§1.6 실측, HLD "6종"과 일치)
+//	MG-01 파일이 정확히 7개 (§1.6 실측 6 + 0.2.8 StepComplete)
 //	MG-02 각 파일의 (타입, 이름, 순서) 전건 일치
 //	MG-03 주석('#' 이후)·빈 줄 제거 후 비교 — 주석 변경은 FAIL 이 아니다
 func TestGCTR03_MsgFieldsFrozen(t *testing.T) {
@@ -33,8 +33,8 @@ func TestGCTR03_MsgFieldsFrozen(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if len(names) != 6 {
-		t.Fatalf("MG-01: .msg 파일 %d개 — 6개여야 한다: %v", len(names), names)
+	if len(names) != 7 {
+		t.Fatalf("MG-01: .msg 파일 %d개 — 7개여야 한다: %v", len(names), names)
 	}
 
 	// 실물 → 골든과 같은 행 문법.

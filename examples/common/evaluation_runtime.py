@@ -152,7 +152,13 @@ def _identity_from_archive(root, data, pinned):
                 if c not in seen:
                     seen.append(c)
             return config_id, fs['diff_ids'], seen
-    raise EvaluationRequired('IMAGE_MISSING: locked OCI image unavailable; load it or retain the supplied images TARs for the identity proof')
+    # 0.2.8: name what is missing, where it was looked for, and the two ways to supply it.
+    images = root.parent / 'images'
+    archives = data.get('archives', {})
+    names = ', '.join(sorted(n for n, e in archives.items() if not (isinstance(e, dict) and e.get('optional')))) or '(the lock names none)'
+    raise EvaluationRequired('no image archive in %s holds it (the lock names %s); run '
+                             '`python3 evaluation.py load --images-dir <the folder that holds them>`, or put them in %s'
+                             % (images, names, images))
 
 
 def _config_from_archive(root, data, pinned):
@@ -261,8 +267,9 @@ def runtime_images(root):
                 except EvaluationRequired as exc:
                     if role in platform.OPTIONAL_ROLES:
                         continue                                        # not supplied: the bundle is complete without it
-                    raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not know the pinned %s digest and no supplied image archive proves it; load the supplied image archive before running (%s)'
-                                             % (role, _store_driver(), _lock_id_kind(root, data, pinned), exc)) from exc
+                    kind = _lock_id_kind(root, data, pinned)
+                    raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not know the pinned %sdigest and %s'
+                                             % (role, _store_driver(), '' if kind == 'unknown' else kind + ' ', exc)) from exc
                 for candidate in candidates:
                     info = _inspect(candidate)
                     if info is not None:
@@ -273,7 +280,7 @@ def runtime_images(root):
             if info is None and role in platform.OPTIONAL_ROLES:
                 continue
             if info is None:
-                raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not hold the image pinned by a %s digest; load the supplied image archive before running'
+                raise EvaluationRequired('IMAGE_MISSING: %s; this Docker store (driver %s) does not hold the image pinned by a %s digest; run `python3 evaluation.py load` (with --images-dir for a bootstrap bundle) before running'
                                          % (role, _store_driver(), _lock_id_kind(root, data, pinned)))
             if info['Id'] != image or info['Os'] != 'linux' or info['Architecture'] != data['architecture']:
                 raise ValueError('image platform or identity mismatch: ' + role)

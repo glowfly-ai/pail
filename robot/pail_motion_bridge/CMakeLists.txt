@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.8)
 project(pail_motion_bridge)
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+# 0.2.8 (G61): measurement builds only — the bridge's part of the latency trace.
+option(PAIL_LATENCY_TRACE "Record the per-message latency trace (measurement builds only)" OFF)
+if(PAIL_LATENCY_TRACE)
+  add_compile_definitions(PAIL_LATENCY_TRACE=1)
+endif()
 
 # Read-only local status uses libsodium SHA-256/randomness, never signing keys.
 find_package(PkgConfig REQUIRED)

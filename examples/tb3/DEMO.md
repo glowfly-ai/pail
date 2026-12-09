@@ -231,11 +231,13 @@ cannot exist, because the record is written before the issuance response is retu
 
 Use this only when the console shows the message that the robot-side clock jumped.
 The gate refuses every command with `ERR_CLOCK_DRIFT` after a wall-clock step (observed
-on Docker Desktop for macOS as a single +1.96 s step) and, by design, does not re-anchor
-its clock. Restarting the robot side resets the map to the origin. This is not a policy
+on Docker Desktop for macOS as a single +1.96 s step). Since 0.2.8 it takes the new clock
+by itself once the clock has stayed within 50 ms for 30 s, at most three times an hour, and the
+plan that was running needs a new plan; use the button when the clock keeps stepping or the
+hour's limit is reached. Restarting the robot side resets the map to the origin. This is not a policy
 refusal, and the drift limit is not relaxed for the demo.
 
-What the clock jump needs is a restart of the gate process; this button restarts the
+Without the re-anchor, the clock jump needs a restart of the gate process; this button restarts the
 whole robot side (the gate and the demo actors) because that is the one restart path the
 demo ships, and that is why the map returns to the origin. On a Mac that wakes from sleep
 this message is expected: Docker Desktop's clock steps on wake.
@@ -300,7 +302,7 @@ them with `docker rmi` when you no longer need them.
 
 | Symptom | What it means / what to do |
 |---|---|
-| Red box: *The robot-side clock jumped…* and every command is `BLOCK ERR_CLOCK_DRIFT` | A wall-clock step on the robot side. Press `restart robot side`. Not a policy refusal. |
+| Red box: *The robot-side clock jumped…* and every command is `BLOCK ERR_CLOCK_DRIFT` | A wall-clock step on the robot side; not a policy refusal. The running plan is aborted and needs a new plan. Since 0.2.8 the gate trusts the clock again by itself after it has stayed still for 30 s (at most three times an hour). If the clock keeps stepping, press `restart robot side`. |
 | `state must be empty` | The `--state` directory already has files. Choose a new empty directory; old runs are never erased. |
 | `Console not reachable at …` from `demo_scenes.py` | Start `demo.py up` first, or pass the port you chose with `--url`. |
 | The build fails or is killed | Give Docker at least 4 GB of memory and free disk; a cold build compiles ROS 2 packages. |

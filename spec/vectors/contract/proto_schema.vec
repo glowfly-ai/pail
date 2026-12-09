@@ -2,7 +2,7 @@
 # .proto 원문에서 손으로 전사했다 (2026-08-04, HLD §4.3 규율 — 자동 생성 금지:
 # 생성하면 대조가 아니라 복사이고, 필드 번호를 바꾼 커밋이 골든까지 함께 바꿔 조용히 통과한다).
 # 행 형식 (플랫 TSV — §2.1 id-레코드형 아님, 설계 §4.1 예시 형식):
-#   file<TAB><path><TAB><package>                      — PG-04: 순회 대상 파일 리터럴 (정확히 5개)
+#   file<TAB><path><TAB><package>                      — PG-04: 순회 대상 파일 리터럴 (정확히 6개)
 #   field<TAB><full_name><TAB><number><TAB><kind><TAB><cardinality>
 #   enum<TAB><enum_full_name>.<value_name><TAB><number>
 #   reserved<TAB><full_name><TAB>range<TAB><lo><TAB><hi>   — 닫힌 구간 (양끝 포함)
@@ -15,6 +15,10 @@
 # 2026-09-14 SKL v2.1(S2 정정): Denial.exceeded(11) · EnvelopeExceeded{name,requested,max} 추가.
 # 서명되지 않는 응답 메시지의 후방 호환 덧셈이다(토큰·canon 무변경) — 한도 초과 요청을 줄여
 # 발급하던 것을 거부로 바꾸면서 요청자에게 넘은 한도를 기계 칸으로 알려 준다.
+# 2026-12-08: robot_ops_service.proto (pail.robotops.v1) enters the freeze: 116 fields and 8 enum values,
+# transcribed by hand from the .proto. The .proto and the generated code did not change; the file has been a
+# public wire file since the RC23 checkpoint but had no rows here, so no check saw a change to it. From this
+# row set on, a change to it needs a change here (the declaration of intent).
 # reserved 행은 현재 0건이다. 없는 것이 아니라 **예약할 것이 없다** — 골든 이력
 # 전수에서 필드 삭제 0건이다(proto_contract_check.py PS-03 실측). 규율은
 # codex_spec/01_INTERFACES.md §0 에 적혀 있고, 삭제가 생기면 그때 여기 행이 는다.
@@ -28,6 +32,7 @@ file	pail.proto	pail.v1
 file	token_service.proto	pail.token.v1
 file	operator_service.proto	pail.operator.v1
 file	agent_relay.proto	pail.agent.v1
+file	robot_ops_service.proto	pail.robotops.v1
 file	ha_replication.proto	pail.ha.v1
 
 # ---- pail.proto (pail.v1) ----
@@ -260,6 +265,14 @@ field	pail.operator.v1.LockResponse.epoch	4	uint64	optional
 field	pail.operator.v1.LockResponse.active_locks	5	uint32	optional
 field	pail.operator.v1.LockResponse.node_maintenance	6	bool	optional
 field	pail.operator.v1.ListLocksResponse.locks	1	message	repeated
+# 2026-12-06 0.2.8 list row 24: OperatorService.ListSafeStops, the safe stops in force (hand-transcribed from
+# operator_service.proto). Adding these rows is the declaration of intent.
+field	pail.operator.v1.RobotSafeStop.robot_id	1	string	optional
+field	pail.operator.v1.RobotSafeStop.since_unix_ms	2	int64	optional
+field	pail.operator.v1.RobotSafeStop.reason_code	3	string	optional
+field	pail.operator.v1.RobotSafeStop.report_id	4	string	optional
+field	pail.operator.v1.ListSafeStopsResponse.issuer_state	1	string	optional
+field	pail.operator.v1.ListSafeStopsResponse.robots	2	message	repeated
 field	pail.operator.v1.UnlockRequest.robot_id	1	string	optional
 field	pail.operator.v1.UnlockRequest.unix_ms	2	int64	optional
 field	pail.operator.v1.UnlockRequest.nonce	3	bytes	optional
@@ -293,6 +306,132 @@ field	pail.agent.v1.BeaconEvent.robot_id	4	string	optional
 field	pail.agent.v1.BeaconEvent.token_hash16	5	bytes	optional
 field	pail.agent.v1.GetKeyringBundleRequest.robot_id	1	string	optional
 field	pail.agent.v1.GetKeyringBundleResponse.bundle	1	bytes	optional
+
+# ---- robot_ops_service.proto (pail.robotops.v1) ----
+enum	pail.robotops.v1.Presence.PRESENCE_UNSPECIFIED	0
+enum	pail.robotops.v1.Presence.PRESENT	1
+enum	pail.robotops.v1.Presence.ABSENT	2
+enum	pail.robotops.v1.Binding.BINDING_UNSPECIFIED	0
+enum	pail.robotops.v1.Binding.BOUND	1
+enum	pail.robotops.v1.Binding.DELEGATED	2
+enum	pail.robotops.v1.Binding.UNBOUND	3
+enum	pail.robotops.v1.Binding.UNCHECKED	4
+field	pail.robotops.v1.ProbeBindingRequest.robot_id	1	string	optional
+field	pail.robotops.v1.ProbeBindingRequest.nonce	2	bytes	optional
+field	pail.robotops.v1.ProbeBindingResponse.nonce	1	bytes	optional
+field	pail.robotops.v1.ProbeBindingResponse.deployment_id	2	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.robot_id	3	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.binding	4	enum	optional
+field	pail.robotops.v1.ProbeBindingResponse.tls_client_fingerprint_sha256	5	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.loaded_generation	6	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.site_robot	7	enum	optional
+field	pail.robotops.v1.ProbeBindingResponse.requester	8	enum	optional
+field	pail.robotops.v1.ProbeBindingResponse.robot_class	9	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.instance_id	10	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.boot_id	11	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.registry_digest	12	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.site_digest	13	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.requester_digest	14	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.policy_digest	15	string	optional
+field	pail.robotops.v1.ProbeBindingResponse.build_id	16	string	optional
+field	pail.robotops.v1.ProbeSelfRequest.nonce	1	bytes	optional
+field	pail.robotops.v1.RuntimeGuardSummary.authority_state	1	string	optional
+field	pail.robotops.v1.RuntimeGuardSummary.cached_chain_id	2	string	optional
+field	pail.robotops.v1.RuntimeGuardSummary.lease_min_index	3	int32	optional
+field	pail.robotops.v1.RuntimeGuardSummary.lease_max_index	4	int32	optional
+field	pail.robotops.v1.RuntimeGuardSummary.serving_index	5	int32	optional
+field	pail.robotops.v1.RuntimeGuardSummary.cached_answer_present	6	bool	optional
+field	pail.robotops.v1.RuntimeGuardSummary.stream_up	7	bool	optional
+field	pail.robotops.v1.RuntimeGuardSummary.mirror_revision	8	uint64	optional
+field	pail.robotops.v1.RuntimeGuardSummary.issuer_epoch_seen	9	uint64	optional
+field	pail.robotops.v1.RuntimeGuardSummary.summary_mono_ns	10	string	optional
+field	pail.robotops.v1.RuntimeGuardSummary.snapshot_basis	11	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.nonce	1	bytes	optional
+field	pail.robotops.v1.ProbeSelfResponse.agent_robot_id	2	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.agent_instance_id	3	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.agent_loaded_generation	4	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.upstream_ref	5	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.upstream	6	message	optional
+field	pail.robotops.v1.ProbeSelfResponse.unavailable_reason	7	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.deployment_id	8	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.loaded_client_fingerprint_sha256	9	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.build_id	10	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.runtime_guard_summary	11	message	optional
+field	pail.robotops.v1.ProbeSelfResponse.report_storage_state	12	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.core_comm_contract	13	string	optional
+field	pail.robotops.v1.ProbeSelfResponse.trust_snapshot_json	14	string	optional
+field	pail.robotops.v1.HoldRecord.deployment_id	1	string	optional
+field	pail.robotops.v1.HoldRecord.robot_id	2	string	optional
+field	pail.robotops.v1.HoldRecord.owner_execution_id	3	string	optional
+field	pail.robotops.v1.HoldRecord.plan_digest	4	string	optional
+field	pail.robotops.v1.HoldRecord.fence_epoch	5	uint64	optional
+field	pail.robotops.v1.HoldRecord.hold_seq	6	uint64	optional
+field	pail.robotops.v1.HoldRecord.state	7	string	optional
+field	pail.robotops.v1.HoldRecord.config_generation	8	string	optional
+field	pail.robotops.v1.HoldRecord.approval_id	9	string	optional
+field	pail.robotops.v1.HoldRecord.audit_state	10	string	optional
+field	pail.robotops.v1.HoldRecord.updated_at_ms	11	int64	optional
+field	pail.robotops.v1.GetCapabilitiesRequest.nonce	1	bytes	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.nonce	1	bytes	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.deployment_id	2	string	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.capabilities	3	string	repeated
+field	pail.robotops.v1.GetCapabilitiesResponse.instance_id	4	string	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.boot_id	5	string	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.build_id	6	string	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.store_revision	7	uint64	optional
+field	pail.robotops.v1.GetCapabilitiesResponse.trust_epoch	8	uint64	optional
+field	pail.robotops.v1.GetHoldStatusRequest.nonce	1	bytes	optional
+field	pail.robotops.v1.GetHoldStatusRequest.robot_ids	2	string	repeated
+field	pail.robotops.v1.GetHoldStatusResponse.nonce	1	bytes	optional
+field	pail.robotops.v1.GetHoldStatusResponse.deployment_id	2	string	optional
+field	pail.robotops.v1.GetHoldStatusResponse.holds	3	message	repeated
+field	pail.robotops.v1.GetHoldStatusResponse.store_revision	4	uint64	optional
+field	pail.robotops.v1.GetHoldStatusResponse.instance_id	5	string	optional
+field	pail.robotops.v1.GetHoldStatusResponse.boot_id	6	string	optional
+field	pail.robotops.v1.BeginHoldRequest.request_id	1	string	optional
+field	pail.robotops.v1.BeginHoldRequest.plan_document	2	bytes	optional
+field	pail.robotops.v1.BeginHoldRequest.approval_document	3	bytes	optional
+field	pail.robotops.v1.BeginHoldRequest.fence_epoch	4	uint64	optional
+field	pail.robotops.v1.ReleaseHoldRequest.request_id	1	string	optional
+field	pail.robotops.v1.ReleaseHoldRequest.execution_id	2	string	optional
+field	pail.robotops.v1.ReleaseHoldRequest.approval_document	3	bytes	optional
+field	pail.robotops.v1.ReleaseHoldRequest.config_generation	4	string	optional
+field	pail.robotops.v1.ReleaseHoldRequest.fence_epoch	5	uint64	optional
+field	pail.robotops.v1.ConfirmQuiescedRequest.request_id	1	string	optional
+field	pail.robotops.v1.ConfirmQuiescedRequest.execution_id	2	string	optional
+field	pail.robotops.v1.ConfirmQuiescedRequest.evidence_digest	3	string	optional
+field	pail.robotops.v1.ConfirmQuiescedRequest.robot_ids	4	string	repeated
+field	pail.robotops.v1.ConfirmQuiescedRequest.hold_store_revision_seen	5	uint64	optional
+field	pail.robotops.v1.ConfirmQuiescedRequest.fence_epoch	6	uint64	optional
+field	pail.robotops.v1.ManagementResponse.request_id	1	string	optional
+field	pail.robotops.v1.ManagementResponse.execution_id	2	string	optional
+field	pail.robotops.v1.ManagementResponse.operation	3	string	optional
+field	pail.robotops.v1.ManagementResponse.step_state	4	string	optional
+field	pail.robotops.v1.ManagementResponse.effect	5	string	optional
+field	pail.robotops.v1.ManagementResponse.store_revision	6	uint64	optional
+field	pail.robotops.v1.ManagementResponse.loaded_generation	7	string	optional
+field	pail.robotops.v1.ManagementResponse.findings	8	string	repeated
+field	pail.robotops.v1.ManagementResponse.holds	9	message	repeated
+field	pail.robotops.v1.ManagementResponse.instance_id	10	string	optional
+field	pail.robotops.v1.ManagementResponse.boot_id	11	string	optional
+field	pail.robotops.v1.GetLoadedStatusRequest.nonce	1	bytes	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.nonce	1	bytes	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.deployment_id	2	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.instance_id	3	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.boot_id	4	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.build_id	5	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.registry_digest	6	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.site_digest	7	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.requester_digest	8	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.policy_digest	9	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.loaded_generation	10	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.store_revision	11	uint64	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.state	12	string	optional
+field	pail.robotops.v1.GetLoadedStatusResponse.trust_snapshot_json	13	string	optional
+field	pail.robotops.v1.AdoptHoldRequest.request_id	1	string	optional
+field	pail.robotops.v1.AdoptHoldRequest.recovery_document	2	bytes	optional
+field	pail.robotops.v1.AdoptHoldRequest.approval_document	3	bytes	optional
+field	pail.robotops.v1.AdoptHoldRequest.fence_epoch	4	uint64	optional
 
 # ---- ha_replication.proto (pail.ha.v1) ----
 field	pail.ha.v1.LeaderFrame.segment_seq	1	uint64	optional

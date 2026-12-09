@@ -318,6 +318,22 @@ count so this is visible before the first command. The mode is development-only:
 deployment uses a signed keyring bundle, never this flag. Inside the containers the same
 variable is set by the compose files, which is why §3 needed nothing extra.
 
+## Planner-side helper examples
+
+Three small read-only examples for the planner side of an adapter. None of them sends a
+command or grants motion; the gate still judges every command. Their unit tests sit beside
+them (`python3 -Bm unittest discover -p 'test_*.py' -v` in this directory; the C++ test's
+build line is at the top of `test_step_limits.cpp`).
+
+- `disposition.py` turns a matched gate observation into a planner disposition
+  (`HOLD_UNKNOWN`, `HOLD_SAFETY`, `WAIT_LINK`, `NEED_REPLAN`, `WAIT_NEW_PLAN`,
+  `WAIT_NEW_PERMIT`, `WAIT_NEW_COMMAND`, `STEP_ENDED`) and bounds a speed candidate by the
+  current step's limits.
+- `plan_explanation.py` explains an enforced `ERR_NO_TOKEN` block as "plan cancelled" only
+  when a fresh plan lookup for the same context says so; otherwise the reason stays unexplained.
+- `step_limits.cpp`/`.hpp` (namespace `pail_example`) reads the current step's speed limits
+  from a strictly verified token and reports `KNOWN …` or `UNKNOWN <reason>`.
+
 ## Execution restart boundary
 
 Deploy the gateway, Issuer and enforcement clients from the same bundle. Each client creates a fresh UUID per process and sends `pail-execution-instance` metadata on every GetActiveToken call. Do not use a response unless it carries exactly one acknowledgement matching that identity. Restarting the gateway or enforcement process terminates an active plan whose authority was already delegated; submit a fresh plan. A pending, never-delegated plan is preserved in lease mode. Run one enforcement process per robot; this is not duplicate-gate arbitration.

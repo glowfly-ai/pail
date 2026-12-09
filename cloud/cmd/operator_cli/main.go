@@ -8,6 +8,7 @@
 //	print-pubkey  load-or-create the operator keypair, print key_id + pubkey
 //	unlock        signed Unlock RPC (SAFE_STOP -> NORMAL)
 //	revoke        signed RevokeIssuerKey RPC (* -> LOCKDOWN, permanent)
+//	list-stops    ListSafeStops RPC: the issuer-wide state and the robots under a safe stop (0.2.8; no key)
 //
 // -nonce-b64/-ts override nonce/timestamp so replay and stale-window
 // rejection can be exercised in E2E tests (§9 M9).
@@ -20,7 +21,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -33,7 +37,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "print-pubkey", "print-pubkey | unlock | revoke")
+	mode := flag.String("mode", "print-pubkey", "print-pubkey | unlock | revoke | list-stops")
 	keyfile := flag.String("keyfile", "/etc/pail/keys/operator_ed25519.json", "operator keypair JSON (created if missing)")
 	keyID := flag.String("key-id", "op-key-1", "operator key_id (used when creating the keyfile)")
 	addr := flag.String("addr", "127.0.0.1:50051", "pail-services gRPC addr")
@@ -56,6 +60,30 @@ func main() {
 		if err := deploysec.RequireIssuerKeyID(*issuerKeyID, "-issuer-key-id"); err != nil {
 			deploysec.RefuseConfig("operator_cli", err)
 		}
+	}
+
+	// 0.2.8 (list row 24): a read needs no operator key, so it is answered before the key file is touched.
+	if !needsOperatorKey(*mode) {
+		dialOpts, err := grpcauth.ToolDialOptions(*addr, *useTLS, *caPath, *certPath, *keyPath)
+		if err != nil {
+			log.Fatalf("grpc credentials: %v", err)
+		}
+		conn, err := grpc.Dial(*addr, dialOpts...)
+		if err != nil {
+			log.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := operatorpb.NewOperatorServiceClient(conn).ListSafeStops(ctx, &operatorpb.ListSafeStopsRequest{})
+		if err != nil {
+			log.Fatalf("ListSafeStops: %v", err)
+		}
+		if resp.GetIssuerState() == "" {
+			log.Fatalf("ListSafeStops: empty answer (the issuer did not identify this caller; use mTLS or the local socket)")
+		}
+		fmt.Fprint(os.Stdout, formatSafeStops(resp))
+		return
 	}
 
 	// Provisioning tool: use the existing operator key, and mint one explicitly
@@ -145,4 +173,27 @@ func main() {
 	default:
 		log.Fatalf("unknown mode %q", *mode)
 	}
+}
+
+// needsOperatorKey: the modes that sign (and print-pubkey, which shows the key). list-stops only reads.
+func needsOperatorKey(mode string) bool { return mode != "list-stops" }
+
+// formatSafeStops renders a ListSafeStops answer: the issuer-wide state, then one tab-separated line per robot
+// (robot, since in UTC or "unknown", reason, report id or "-").
+func formatSafeStops(r *operatorpb.ListSafeStopsResponse) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "issuer state: %s\n", r.GetIssuerState())
+	fmt.Fprintf(&b, "robots under a safe stop: %d\n", len(r.GetRobots()))
+	for _, x := range r.GetRobots() {
+		since := "unknown"
+		if x.GetSinceUnixMs() > 0 {
+			since = time.UnixMilli(x.GetSinceUnixMs()).UTC().Format(time.RFC3339)
+		}
+		report := x.GetReportId()
+		if report == "" {
+			report = "-"
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\n", x.GetRobotId(), since, x.GetReasonCode(), report)
+	}
+	return b.String()
 }

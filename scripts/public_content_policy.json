@@ -74,7 +74,7 @@
       "path": "spec/vectors/contract/ledger_v2.vec"
     },
     {
-      "sha256": "0ba662ac0a0f8ea4e33bfea76a5e8a32a0bd2c92a9b84d6a8b779537dc0f9c68",
+      "sha256": "3ecdd11e577a488a193f7480fb9a269039860eca55759a62fe11ee82c807cde0",
       "path": "spec/vectors/contract/proto_schema.vec"
     },
     {
@@ -86,7 +86,7 @@
       "path": "spec/vectors/contract/record_types.vec"
     },
     {
-      "sha256": "a200f73d1000adb4ea66b15f019359ee2c8991bca9debbf03b6cca4c8b2204f5",
+      "sha256": "3e86409ae66ae1424f0e39e658fff59687af53b22b160cb0fcd45b542cc24ac6",
       "path": "spec/vectors/contract/ros_msgs.vec"
     },
     {

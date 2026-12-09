@@ -18,6 +18,11 @@ find_package(pail_deploy_guard REQUIRED)
 find_package(yaml-cpp REQUIRED)  # M8: policy.yaml human_safety wiring
 
 option(PAIL_ENABLE_GRPC "Enable grpc++ TokenService client" OFF)
+# 0.2.8 (G61): measurement builds only — per-command latency trace (include/pail_pep_gate/latency_trace.hpp).
+option(PAIL_LATENCY_TRACE "Record the per-command latency trace (measurement builds only)" OFF)
+if(PAIL_LATENCY_TRACE)
+  add_compile_definitions(PAIL_LATENCY_TRACE=1)
+endif()
 
 # The decision library lives outside the ROS workspace (../../../libpail_gate — transport-
 # neutral, no ROS; the Microduck adapter links the same library without ROS). The node
@@ -183,9 +188,15 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   # 것은 소속이 아니라 배선이 같기 때문 — 노드 TU 를 #include 하고 실 DDS 로
   # 도는 배터리는 전부 같은 소스 집합·같은 정책 픽스처를 필요로 한다. 목록을
   # 갈라 두 벌로 만들면 한쪽이 낡는 자리가 하나 더 생긴다.
+  # 0.2.8: one of these batteries at a time. Each compiles the whole node source, which needs more than 1 GiB;
+  # two of them side by side went past the 3 GiB of the image builder (cc1plus killed, 0.2.7 and 0.2.8 rounds).
+  # Each battery depends on the one before it, the first on the node executable (the same unit), so make gives
+  # its second job to lighter units.
+  set(TB7_PREVIOUS pep_gate_node)
   foreach(tb7 gate_evidence gate_profile gate_deadman_seal gate_polclass gate_passthrough
               gate_step_consume gate_lookup_consume recheck_boundary stop_report_wiring
-              command_step_boundary)
+              command_step_boundary clock_notice_wiring step_complete_input
+              step_complete_guards g61_background_fetch)
     add_executable(test_${tb7}
       test/test_${tb7}.cpp
       ${TB7_SOURCES}
@@ -213,6 +224,8 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
     target_link_libraries(test_${tb7} yaml-cpp
       ${GRPCPP_LIBRARIES} ${GRPC_LIBRARIES} ${SODIUM_LIBRARIES} protobuf::libprotobuf)
     add_test(NAME ${tb7} COMMAND test_${tb7})
+    add_dependencies(test_${tb7} ${TB7_PREVIOUS})
+    set(TB7_PREVIOUS test_${tb7})
   endforeach()
   # In-process DDS still crosses process boundaries within a domain; pin each
   # battery to its own domain so parallel ctest/colcon runs cannot cross-talk
@@ -227,6 +240,44 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   set_tests_properties(recheck_boundary PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=49")
   set_tests_properties(stop_report_wiring PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=50")
   set_tests_properties(command_step_boundary PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=51")
+  set_tests_properties(clock_notice_wiring PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=52")
+  set_tests_properties(step_complete_input PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=53")
+  set_tests_properties(step_complete_guards PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=54")
+  set_tests_properties(g61_background_fetch PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=55" TIMEOUT 300)
+  # GDA (0.2.8 row 63): the lookup battery also under the stated 0.2.7 mode (the default is now `background`
+  # when a token service is configured).
+  add_test(NAME gate_lookup_consume_per_command COMMAND test_gate_lookup_consume per_command)
+  set_tests_properties(gate_lookup_consume_per_command PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=58")
+endif()
+
+# G61 (0.2.8), TA-15: the background lookup under ThreadSanitizer. Built only on request
+# (-DPAIL_TSAN=ON) — the instrumented node is slow and needs the gate image's libraries.
+option(PAIL_TSAN "Build the G61 ThreadSanitizer battery" OFF)
+if(PAIL_TSAN AND PAIL_ENABLE_GRPC AND BUILD_TESTING)
+  add_executable(test_g61_background_tsan
+    test/test_g61_background_tsan.cpp
+    ${TB7_SOURCES}
+    ${GEN_DIR}/pail.pb.cc
+    ${GEN_DIR}/token_service.pb.cc
+    ${GEN_DIR}/token_service.grpc.pb.cc)
+  add_dependencies(test_g61_background_tsan pail_proto_gen)
+  add_dependencies(test_g61_background_tsan ${TB7_PREVIOUS})
+  ament_target_dependencies(test_g61_background_tsan rclcpp geometry_msgs pail_msgs pail_deploy_guard)
+  target_include_directories(test_g61_background_tsan BEFORE PRIVATE include ${PAIL_GATE_DIR}/include ${GEN_DIR}
+    ${GRPCPP_INCLUDE_DIRS} ${GRPC_INCLUDE_DIRS} ${SODIUM_INCLUDE_DIRS})
+  target_link_directories(test_g61_background_tsan PRIVATE
+    ${GRPCPP_LIBRARY_DIRS} ${GRPC_LIBRARY_DIRS} ${SODIUM_LIBRARY_DIRS})
+  target_compile_options(test_g61_background_tsan PRIVATE -fsanitize=thread -g -O1
+    ${GRPCPP_CFLAGS_OTHER} ${GRPC_CFLAGS_OTHER} ${SODIUM_CFLAGS_OTHER})
+  target_link_options(test_g61_background_tsan PRIVATE -fsanitize=thread)
+  target_compile_definitions(test_g61_background_tsan PRIVATE
+    PAIL_TB7_POLICY_FIXTURE="${PAIL_GATE_DIR}/test/fixtures/policy_min.yaml"
+    PAIL_TB7_POLICY_OBSERVE_FIXTURE="${PAIL_GATE_DIR}/test/fixtures/policy_min_observe.yaml")
+  target_link_libraries(test_g61_background_tsan yaml-cpp
+    ${GRPCPP_LIBRARIES} ${GRPC_LIBRARIES} ${SODIUM_LIBRARIES} protobuf::libprotobuf)
+  add_test(NAME g61_background_tsan COMMAND test_g61_background_tsan)
+  set_tests_properties(g61_background_tsan PROPERTIES TIMEOUT 600 ENVIRONMENT
+    "ROS_DOMAIN_ID=56;TSAN_OPTIONS=halt_on_error=1 report_signal_unsafe=0 second_deadlock_stack=1 suppressions=${CMAKE_CURRENT_SOURCE_DIR}/test/g61_tsan.supp")
 endif()
 
 # SD1-1 (§4): deploy profile truth table. Header-only subject — no sodium,
@@ -329,6 +380,8 @@ install(TARGETS pep_gate_node
 # AD-5: wall_clock.hpp now lives in libpail_gate; it is exported through this package's
 # include dir so the bridge keeps finding it (`#include "pail_gate/wall_clock.hpp"`).
 install(DIRECTORY ${PAIL_GATE_DIR}/include/ DESTINATION include)
+# G61: the bridge records its part of the latency trace with the same header (empty unless PAIL_LATENCY_TRACE).
+install(FILES include/pail_pep_gate/latency_trace.hpp DESTINATION include/pail_pep_gate)
 ament_export_include_directories(include)
 
 # AD-1/AD-5: the C ABI header, the shared library and the ABI .proto install from

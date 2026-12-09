@@ -198,8 +198,11 @@ message ReportDecisionRequest {
   // reaches the issuer late (link outage, agent restart) is journaled as the
   // late fact it is, and never twice as two facts. Empty/0 = an old agent that
   // does not say; the issuer journals the keys as absent (honest-record rule).
-  // decided_unix_ms: when the gate handed the report to the agent, on the
-  // agent's wall clock. agent_run_id: UUIDv4 minted at agent start. agent_seq:
+  // decided_unix_ms: when the report was decided, on the robot's wall clock.
+  // A stop record carries the gate's own decision time (it is resent until
+  // acknowledged, and every resend keeps that time); for the other reports the
+  // agent stamps the time it received the report from the gate, which differs
+  // by milliseconds. agent_run_id: UUIDv4 minted at agent start. agent_seq:
   // monotonic per run, from 1. delivery: "live" (reached the issuer on the first
   // attempt, no outage in between) | "replayed" (sent after a failed attempt — its
   // own or one it waited behind — or from the agent's disk queue after a restart).

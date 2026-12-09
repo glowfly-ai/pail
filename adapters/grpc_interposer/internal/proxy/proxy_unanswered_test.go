@@ -27,7 +27,9 @@ func TestWhichEndsOfACallCountAsUnanswered(t *testing.T) {
 		{codes.Unimplemented, false},
 		{codes.InvalidArgument, false},
 		{codes.FailedPrecondition, false},
-		{codes.Internal, false},
+		{codes.Internal, true}, // 0.2.8 (list row 36): what a link that broke under the call gives
+		{codes.Unknown, true},
+		{codes.DataLoss, true},
 	} {
 		if got := unanswered(live, status.Error(c.code, "x")); got != c.want {
 			t.Errorf("a call that ends with %s: unanswered = %v, want %v", c.code, got, c.want)

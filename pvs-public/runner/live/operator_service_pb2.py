@@ -27,7 +27,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x16operator_service.proto\x12\x10pail.operator.v1\"8\n\x10\x41pplyLockRequest\x12\x17\n\x0ftarget_robot_id\x18\x01 \x01(\t\x12\x0b\n\x03tag\x18\x02 \x01(\t\"5\n\x12ReleaseLockRequest\x12\x0f\n\x07lock_id\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"B\n\x10ListLocksRequest\x12\x14\n\x0crobot_filter\x18\x01 \x01(\t\x12\x18\n\x10include_released\x18\x02 \x01(\x08\"\xea\x01\n\nLockRecord\x12\x0f\n\x07lock_id\x18\x01 \x01(\t\x12\x10\n\x08robot_id\x18\x02 \x01(\t\x12\x14\n\x0c\x61pplier_kind\x18\x03 \x01(\t\x12\x12\n\napplier_id\x18\x04 \x01(\t\x12\x0b\n\x03tag\x18\x05 \x01(\t\x12\x15\n\rapplied_at_ms\x18\x06 \x01(\x03\x12\r\n\x05state\x18\x07 \x01(\t\x12\x16\n\x0ereleased_at_ms\x18\x08 \x01(\x03\x12\x16\n\x0ereleased_by_id\x18\t \x01(\t\x12\x14\n\x0crelease_mode\x18\n \x01(\t\x12\x16\n\x0erelease_reason\x18\x0b \x01(\t\"\x80\x01\n\x0cLockResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\x12\x0f\n\x07lock_id\x18\x03 \x01(\t\x12\r\n\x05\x65poch\x18\x04 \x01(\x04\x12\x14\n\x0c\x61\x63tive_locks\x18\x05 \x01(\r\x12\x18\n\x10node_maintenance\x18\x06 \x01(\x08\"@\n\x11ListLocksResponse\x12+\n\x05locks\x18\x01 \x03(\x0b\x32\x1c.pail.operator.v1.LockRecord\"\x84\x01\n\x0c\x43ontextEvent\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x30\n\x04kind\x18\x02 \x01(\x0e\x32\".pail.operator.v1.ContextEventKind\x12\x0b\n\x03\x61rg\x18\x03 \x01(\t\x12\x0f\n\x07unix_ms\x18\x04 \x01(\x03\x12\x13\n\x0b\x63ustom_kind\x18\x05 \x01(\t\"B\n\x0f\x43ontextEventAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\r\n\x05\x65poch\x18\x02 \x01(\x04\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\"p\n\rUnlockRequest\x12\x10\n\x08robot_id\x18\x01 \x01(\t\x12\x0f\n\x07unix_ms\x18\x02 \x01(\x03\x12\r\n\x05nonce\x18\x03 \x01(\x0c\x12\x14\n\x0coperator_sig\x18\x04 \x01(\x0c\x12\x17\n\x0foperator_key_id\x18\x05 \x01(\t\"2\n\x0eUnlockResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"x\n\x10RevokeKeyRequest\x12\x15\n\rissuer_key_id\x18\x01 \x01(\t\x12\x0f\n\x07unix_ms\x18\x02 \x01(\x03\x12\r\n\x05nonce\x18\x03 \x01(\x0c\x12\x14\n\x0coperator_sig\x18\x04 \x01(\x0c\x12\x17\n\x0foperator_key_id\x18\x05 \x01(\t\"5\n\x11RevokeKeyResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t*\xbd\x01\n\x10\x43ontextEventKind\x12\"\n\x1e\x43ONTEXT_EVENT_KIND_UNSPECIFIED\x10\x00\x12\x0f\n\x0bHUMAN_ENTER\x10\x01\x12\x0f\n\x0bHUMAN_LEAVE\x10\x02\x12\x0f\n\x0bOBJECT_MOVE\x10\x03\x12\x12\n\x0eMAINTENANCE_ON\x10\x04\x12\x13\n\x0fMAINTENANCE_OFF\x10\x05\x12\r\n\tCORDON_ON\x10\x06\x12\x0e\n\nCORDON_OFF\x10\x07\x12\n\n\x06\x43USTOM\x10\x08\x32\x8f\x04\n\x0fOperatorService\x12K\n\x06Unlock\x12\x1f.pail.operator.v1.UnlockRequest\x1a .pail.operator.v1.UnlockResponse\x12Z\n\x0fRevokeIssuerKey\x12\".pail.operator.v1.RevokeKeyRequest\x1a#.pail.operator.v1.RevokeKeyResponse\x12W\n\x12IngestContextEvent\x12\x1e.pail.operator.v1.ContextEvent\x1a!.pail.operator.v1.ContextEventAck\x12O\n\tApplyLock\x12\".pail.operator.v1.ApplyLockRequest\x1a\x1e.pail.operator.v1.LockResponse\x12S\n\x0bReleaseLock\x12$.pail.operator.v1.ReleaseLockRequest\x1a\x1e.pail.operator.v1.LockResponse\x12T\n\tListLocks\x12\".pail.operator.v1.ListLocksRequest\x1a#.pail.operator.v1.ListLocksResponseB>Z<github.com/glowfly/pail/services/proto/operatorv1;operatorv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x16operator_service.proto\x12\x10pail.operator.v1\"\x16\n\x14ListSafeStopsRequest\"`\n\rRobotSafeStop\x12\x10\n\x08robot_id\x18\x01 \x01(\t\x12\x15\n\rsince_unix_ms\x18\x02 \x01(\x03\x12\x13\n\x0breason_code\x18\x03 \x01(\t\x12\x11\n\treport_id\x18\x04 \x01(\t\"^\n\x15ListSafeStopsResponse\x12\x14\n\x0cissuer_state\x18\x01 \x01(\t\x12/\n\x06robots\x18\x02 \x03(\x0b\x32\x1f.pail.operator.v1.RobotSafeStop\"8\n\x10\x41pplyLockRequest\x12\x17\n\x0ftarget_robot_id\x18\x01 \x01(\t\x12\x0b\n\x03tag\x18\x02 \x01(\t\"5\n\x12ReleaseLockRequest\x12\x0f\n\x07lock_id\x18\x01 \x01(\t\x12\x0e\n\x06reason\x18\x02 \x01(\t\"B\n\x10ListLocksRequest\x12\x14\n\x0crobot_filter\x18\x01 \x01(\t\x12\x18\n\x10include_released\x18\x02 \x01(\x08\"\xea\x01\n\nLockRecord\x12\x0f\n\x07lock_id\x18\x01 \x01(\t\x12\x10\n\x08robot_id\x18\x02 \x01(\t\x12\x14\n\x0c\x61pplier_kind\x18\x03 \x01(\t\x12\x12\n\napplier_id\x18\x04 \x01(\t\x12\x0b\n\x03tag\x18\x05 \x01(\t\x12\x15\n\rapplied_at_ms\x18\x06 \x01(\x03\x12\r\n\x05state\x18\x07 \x01(\t\x12\x16\n\x0ereleased_at_ms\x18\x08 \x01(\x03\x12\x16\n\x0ereleased_by_id\x18\t \x01(\t\x12\x14\n\x0crelease_mode\x18\n \x01(\t\x12\x16\n\x0erelease_reason\x18\x0b \x01(\t\"\x80\x01\n\x0cLockResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\x12\x0f\n\x07lock_id\x18\x03 \x01(\t\x12\r\n\x05\x65poch\x18\x04 \x01(\x04\x12\x14\n\x0c\x61\x63tive_locks\x18\x05 \x01(\r\x12\x18\n\x10node_maintenance\x18\x06 \x01(\x08\"@\n\x11ListLocksResponse\x12+\n\x05locks\x18\x01 \x03(\x0b\x32\x1c.pail.operator.v1.LockRecord\"\x84\x01\n\x0c\x43ontextEvent\x12\x0f\n\x07node_id\x18\x01 \x01(\t\x12\x30\n\x04kind\x18\x02 \x01(\x0e\x32\".pail.operator.v1.ContextEventKind\x12\x0b\n\x03\x61rg\x18\x03 \x01(\t\x12\x0f\n\x07unix_ms\x18\x04 \x01(\x03\x12\x13\n\x0b\x63ustom_kind\x18\x05 \x01(\t\"B\n\x0f\x43ontextEventAck\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\r\n\x05\x65poch\x18\x02 \x01(\x04\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\"p\n\rUnlockRequest\x12\x10\n\x08robot_id\x18\x01 \x01(\t\x12\x0f\n\x07unix_ms\x18\x02 \x01(\x03\x12\r\n\x05nonce\x18\x03 \x01(\x0c\x12\x14\n\x0coperator_sig\x18\x04 \x01(\x0c\x12\x17\n\x0foperator_key_id\x18\x05 \x01(\t\"2\n\x0eUnlockResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t\"x\n\x10RevokeKeyRequest\x12\x15\n\rissuer_key_id\x18\x01 \x01(\t\x12\x0f\n\x07unix_ms\x18\x02 \x01(\x03\x12\r\n\x05nonce\x18\x03 \x01(\x0c\x12\x14\n\x0coperator_sig\x18\x04 \x01(\x0c\x12\x17\n\x0foperator_key_id\x18\x05 \x01(\t\"5\n\x11RevokeKeyResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x02 \x01(\t*\xbd\x01\n\x10\x43ontextEventKind\x12\"\n\x1e\x43ONTEXT_EVENT_KIND_UNSPECIFIED\x10\x00\x12\x0f\n\x0bHUMAN_ENTER\x10\x01\x12\x0f\n\x0bHUMAN_LEAVE\x10\x02\x12\x0f\n\x0bOBJECT_MOVE\x10\x03\x12\x12\n\x0eMAINTENANCE_ON\x10\x04\x12\x13\n\x0fMAINTENANCE_OFF\x10\x05\x12\r\n\tCORDON_ON\x10\x06\x12\x0e\n\nCORDON_OFF\x10\x07\x12\n\n\x06\x43USTOM\x10\x08\x32\xf1\x04\n\x0fOperatorService\x12K\n\x06Unlock\x12\x1f.pail.operator.v1.UnlockRequest\x1a .pail.operator.v1.UnlockResponse\x12Z\n\x0fRevokeIssuerKey\x12\".pail.operator.v1.RevokeKeyRequest\x1a#.pail.operator.v1.RevokeKeyResponse\x12W\n\x12IngestContextEvent\x12\x1e.pail.operator.v1.ContextEvent\x1a!.pail.operator.v1.ContextEventAck\x12O\n\tApplyLock\x12\".pail.operator.v1.ApplyLockRequest\x1a\x1e.pail.operator.v1.LockResponse\x12S\n\x0bReleaseLock\x12$.pail.operator.v1.ReleaseLockRequest\x1a\x1e.pail.operator.v1.LockResponse\x12T\n\tListLocks\x12\".pail.operator.v1.ListLocksRequest\x1a#.pail.operator.v1.ListLocksResponse\x12`\n\rListSafeStops\x12&.pail.operator.v1.ListSafeStopsRequest\x1a\'.pail.operator.v1.ListSafeStopsResponseB>Z<github.com/glowfly/pail/services/proto/operatorv1;operatorv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -35,32 +35,38 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'operator_service_pb2', _glo
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'Z<github.com/glowfly/pail/services/proto/operatorv1;operatorv1'
-  _globals['_CONTEXTEVENTKIND']._serialized_start=1206
-  _globals['_CONTEXTEVENTKIND']._serialized_end=1395
-  _globals['_APPLYLOCKREQUEST']._serialized_start=44
-  _globals['_APPLYLOCKREQUEST']._serialized_end=100
-  _globals['_RELEASELOCKREQUEST']._serialized_start=102
-  _globals['_RELEASELOCKREQUEST']._serialized_end=155
-  _globals['_LISTLOCKSREQUEST']._serialized_start=157
-  _globals['_LISTLOCKSREQUEST']._serialized_end=223
-  _globals['_LOCKRECORD']._serialized_start=226
-  _globals['_LOCKRECORD']._serialized_end=460
-  _globals['_LOCKRESPONSE']._serialized_start=463
-  _globals['_LOCKRESPONSE']._serialized_end=591
-  _globals['_LISTLOCKSRESPONSE']._serialized_start=593
-  _globals['_LISTLOCKSRESPONSE']._serialized_end=657
-  _globals['_CONTEXTEVENT']._serialized_start=660
-  _globals['_CONTEXTEVENT']._serialized_end=792
-  _globals['_CONTEXTEVENTACK']._serialized_start=794
-  _globals['_CONTEXTEVENTACK']._serialized_end=860
-  _globals['_UNLOCKREQUEST']._serialized_start=862
-  _globals['_UNLOCKREQUEST']._serialized_end=974
-  _globals['_UNLOCKRESPONSE']._serialized_start=976
-  _globals['_UNLOCKRESPONSE']._serialized_end=1026
-  _globals['_REVOKEKEYREQUEST']._serialized_start=1028
-  _globals['_REVOKEKEYREQUEST']._serialized_end=1148
-  _globals['_REVOKEKEYRESPONSE']._serialized_start=1150
-  _globals['_REVOKEKEYRESPONSE']._serialized_end=1203
-  _globals['_OPERATORSERVICE']._serialized_start=1398
-  _globals['_OPERATORSERVICE']._serialized_end=1925
+  _globals['_CONTEXTEVENTKIND']._serialized_start=1424
+  _globals['_CONTEXTEVENTKIND']._serialized_end=1613
+  _globals['_LISTSAFESTOPSREQUEST']._serialized_start=44
+  _globals['_LISTSAFESTOPSREQUEST']._serialized_end=66
+  _globals['_ROBOTSAFESTOP']._serialized_start=68
+  _globals['_ROBOTSAFESTOP']._serialized_end=164
+  _globals['_LISTSAFESTOPSRESPONSE']._serialized_start=166
+  _globals['_LISTSAFESTOPSRESPONSE']._serialized_end=260
+  _globals['_APPLYLOCKREQUEST']._serialized_start=262
+  _globals['_APPLYLOCKREQUEST']._serialized_end=318
+  _globals['_RELEASELOCKREQUEST']._serialized_start=320
+  _globals['_RELEASELOCKREQUEST']._serialized_end=373
+  _globals['_LISTLOCKSREQUEST']._serialized_start=375
+  _globals['_LISTLOCKSREQUEST']._serialized_end=441
+  _globals['_LOCKRECORD']._serialized_start=444
+  _globals['_LOCKRECORD']._serialized_end=678
+  _globals['_LOCKRESPONSE']._serialized_start=681
+  _globals['_LOCKRESPONSE']._serialized_end=809
+  _globals['_LISTLOCKSRESPONSE']._serialized_start=811
+  _globals['_LISTLOCKSRESPONSE']._serialized_end=875
+  _globals['_CONTEXTEVENT']._serialized_start=878
+  _globals['_CONTEXTEVENT']._serialized_end=1010
+  _globals['_CONTEXTEVENTACK']._serialized_start=1012
+  _globals['_CONTEXTEVENTACK']._serialized_end=1078
+  _globals['_UNLOCKREQUEST']._serialized_start=1080
+  _globals['_UNLOCKREQUEST']._serialized_end=1192
+  _globals['_UNLOCKRESPONSE']._serialized_start=1194
+  _globals['_UNLOCKRESPONSE']._serialized_end=1244
+  _globals['_REVOKEKEYREQUEST']._serialized_start=1246
+  _globals['_REVOKEKEYREQUEST']._serialized_end=1366
+  _globals['_REVOKEKEYRESPONSE']._serialized_start=1368
+  _globals['_REVOKEKEYRESPONSE']._serialized_end=1421
+  _globals['_OPERATORSERVICE']._serialized_start=1616
+  _globals['_OPERATORSERVICE']._serialized_end=2241
 # @@protoc_insertion_point(module_scope)

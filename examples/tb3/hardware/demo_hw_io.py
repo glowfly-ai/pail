@@ -260,7 +260,8 @@ class Actor(Node):
                 del self.permits[old]
                 self.deadlines.pop(old, None)
                 self.completed_tokens.discard(old)
-        if m.reason == 'ERR_CLOCK_DRIFT' and m.state != 'PERMIT' and self.ctl.get('mode') in ('plan', 'raw'):
+        # 0.2.8: the gate's re-anchor notice (detail clock=reanchored...) says the clock is trusted again; not an abort.
+        if m.reason == 'ERR_CLOCK_DRIFT' and m.state != 'PERMIT' and not (m.detail or '').startswith('clock=reanchored') and self.ctl.get('mode') in ('plan', 'raw'):
             self.clock_abort = dict(schema=1, instruction=self.ctl.get('instruction', -1),
                                     tokens=[s['token'] for s in self.ctl.get('steps', []) if s.get('token')])
             self.save_clock_abort(self.clock_abort)

@@ -13,9 +13,9 @@ is claimed.
 2. Work on a writable copy of `pail-core/`; commands below run from that copy.
    Set `PAIL_HW_STATE=/tmp/hw-state`. Use the matching image IDs from
    `images.lock.json`; the tags below name this release (the Linux amd64 bundle's tags carry an `-amd64` suffix).
-3. Operator Issuer: `pail/issuer-eval:0.2.7`. Robot services:
-   `pail/core-microduck:0.2.7` (contains the public agent, no Issuer).
-   Gate base: `pail/core-tb3-gate:0.2.7`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
+3. Operator Issuer: `pail/issuer-eval:0.2.8`. Robot services:
+   `pail/core-microduck:0.2.8` (contains the public agent, no Issuer).
+   Gate base: `pail/core-tb3-gate:0.2.8`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
 4. Build host-native console tools **on macOS or Linux** (Go 1.27.2+ and cached or
    online Go dependencies required):
 
@@ -73,9 +73,9 @@ responsibility. Section 8 lists what the maintainers measured.
 - The vendor driver image: built on the operator PC from that gate image and loaded on the robot:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.7 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.8 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.7 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.8 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 The Dockerfile adds only `ros-humble-turtlebot3-node` and `ros-humble-turtlebot3-bringup` to
@@ -153,7 +153,7 @@ Then, **on the robot**, with the wheels raised (or the floor cleared, §7):
 echo raised > pail-hw/control/hardware_confirmed          # the operator's statement, written by the operator
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.7 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.8 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # once, before the first start: the gate's version floor (production profile; 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -179,7 +179,8 @@ the gate and finally the base driver, all sharing one isolated network namespace
 (`waffle_pi`; selects the vendor parameter file), `PAIL_HW_USB_PORT` (`/dev/ttyACM0`),
 `PAIL_HW_TARGET` (`sample-box`), `PAIL_HW_MAX_STEP_S` (`30`, the policy's per-step limit the
 planner will never exceed), `PAIL_HW_PROFILE` (`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`
-(`86400`). `PAIL_HW_DEPLOYMENT_ID` (unset) turns on the robotops status endpoints: the gate
+(`86400`), `PAIL_HW_TOKEN_FETCH_MODE` (unset: the gate's default lookup mode; `per_command`: one
+lookup per command, see §8). `PAIL_HW_DEPLOYMENT_ID` (unset) turns on the robotops status endpoints: the gate
 and bridge answer a local status query on `state/gate_status.sock` / `state/bridge_status.sock`
 (mode 0600) and the agent serves its gRPC self-probe on `state/agent.sock` (mode 0660), all owned
 by uid/gid 10001. The file mode is only the first layer: the agent listener also carries the
@@ -207,7 +208,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT lines:
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.7 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.8 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -352,6 +353,14 @@ Each measurement names its actual source build:
 Neither is a certification. Encoder distances are not floor travel or braking distances, and
 a raised-wheel judge is not floor driving.
 
+**Lookup mode of these runs.** Every run in this section looked the permit up on each command; that was the
+only mode before 0.2.8. Since 0.2.8 a gate with a token service looks the permit up off the command
+path by default (`CHANGELOG.md`, 0.2.8). That default has not been run on this hardware. To run
+this guide in the mode the numbers were measured in, start the rig with
+`PAIL_HW_TOKEN_FETCH_MODE=per_command` (`start_demo_rig.sh` passes it to the gate as
+`PAIL_TOKEN_FETCH_MODE` and records it for `restart-gate`); the gate's start-up line
+`PAIL_GATE_TOKEN_FETCH mode=…` shows the mode in force.
+
 | Check | Established | Source |
 |---|---|---|
 |<!-- hw-measurements:begin table --> Full judge (13 scenes, §6) | 13/13 in three independent runs; durations not reported | independent (0.2.0-preview.45 bundle): 13/13 x3 |
@@ -392,7 +401,7 @@ See [TIMING.md](TIMING.md) for the unchanged gate rules and log-count semantics.
 | `up` prints `REFUSED` and exits 78 | no placement statement | write `raised` or `clear-floor` yourself, after confirming it |
 | `RIG_UP` but no `pose` rows on the console | the driver or the encoder observer is not up yet, or `/joint_states` is not published | `docker logs pailhw-base`, `docker logs pailhw-robot`; the observer prints `encoders_stale` after 1 s without data |
 | first command refused `ERR_NO_TOKEN` then permitted | the local agent RPC (50 ms here), its cache or upstream state was not ready | nothing; recorded, not a defect of the plan |
-| every command refused `ERR_CLOCK_DRIFT` | the robot's wall clock stepped (NTP) after the gate anchored | `restart robot side` (gate restart); never widen the threshold |
+| every command refused `ERR_CLOCK_DRIFT` | the robot's wall clock stepped (NTP) after the gate anchored | wait: after 30 s of quiet the gate takes a new baseline (at most three times an hour) and the next plan runs on a new token; or `restart robot side` (gate restart). Never widen the threshold |
 | gate log `attest UNKNOWN_MEASUREMENT` | the issuer runs with attestation off (demo setting); informational | nothing |
 | `keyring bundle` refused at start | the demo's eight-hour bundle expired or its remaining validity exceeds `PAIL_HW_KEYRING_MAX_LIFETIME_SEC` | re-run `evaluation.py tb3` for a fresh bundle, copy `keys/keyring_bundle.json` |
 | console `gate did not report preflight within 120 s` | SROS2 discovery on a slow robot | `docker logs pailhw-gate`; try `restart robot side` again |

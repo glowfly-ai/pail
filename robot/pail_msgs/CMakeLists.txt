@@ -13,6 +13,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/BridgeState.msg"
   "msg/SafetyState.msg"
   "msg/StopRequest.msg"
+  "msg/StepComplete.msg"
   DEPENDENCIES builtin_interfaces geometry_msgs
 )
 

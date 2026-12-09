@@ -18,6 +18,9 @@
 # seal v2 키 27 에 싣는 경로. 이 행 추가가 의도 선언이다(G-CTR 규율).
 # 2026-08-22 (LLD-SHADOW §5.2 D-S5): GateState 에 effective_mode 추가 —
 # 판정에 적용된 모드 스탬프(enforce|observe). 이 행 추가가 의도 선언이다.
+# 2026-12-06 (0.2.8 list row 58): new file StepComplete.msg (stamp, skill, token_id), the robot's
+# own report that the active step is done, on /pail/step_complete. MG-01 counts 7 files from here.
+# Adding these rows is the declaration of intent.
 # 2026-10-18 (P19-M1, preview.19 evaluation): GateState gained detail, step_deadline_elapsed_ms,
 # step_clock_id and completed_token_id (D-S5 detail; GC-TIME-1 step deadline on the elapsed clock
 # and that clock's id; the token a completing PERMIT consumed). The message had carried them for
@@ -55,6 +58,10 @@ field	SafetyState.msg	0	builtin_interfaces/Time	stamp
 field	SafetyState.msg	1	string	level
 field	SafetyState.msg	2	string	source
 field	SafetyState.msg	3	string	detail
+file	StepComplete.msg	3
+field	StepComplete.msg	0	builtin_interfaces/Time	stamp
+field	StepComplete.msg	1	string	skill
+field	StepComplete.msg	2	string	token_id
 file	StopRequest.msg	2
 field	StopRequest.msg	0	builtin_interfaces/Time	stamp
 field	StopRequest.msg	1	string	reason

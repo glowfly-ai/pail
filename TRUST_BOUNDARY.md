@@ -474,7 +474,7 @@ received.**
 | `S40b` | production, but a site model (`PAIL_SITE_MODEL`) is configured without its change-authorization bundle (`PAIL_SITE_MODEL_AUTH`) — the same discipline as the policy; the bundle is judged on the exact bytes `LoadSiteModel` read (AS-4b) | implemented |
 | `S41` | production, but the development switch that skips the journal replay is set (`PAIL_REPLAY=off`) — an issuer started without the replay restores no lockdown, consumed token or issuance history and verifies no checkpoint signature | implemented |
 
-Declared in 280 Core source files; declaration is not proof that a rule trips in every deployment. This table covers Core source only. The separate Issuer evaluation executable does not include its source. Its integration tests are distinct from Core source tests.
+Declared in 283 Core source files; declaration is not proof that a rule trips in every deployment. This table covers Core source only. The separate Issuer evaluation executable does not include its source. Its integration tests are distinct from Core source tests.
 
 <!-- END GENERATED: startup-gates -->
 

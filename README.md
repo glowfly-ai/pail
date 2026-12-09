@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **Release purpose and limits.** PAIL 0.2.7 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
+> **Release purpose and limits.** PAIL 0.2.8 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
 
 **An LLM planner hallucinates `forward 30 m`. A node nobody registered starts
 publishing to `/cmd_vel`. With PAIL in front of the base, neither command reaches
@@ -41,7 +41,7 @@ Three commands on a laptop with Docker. The issuer, the gate and the motion brid
 are the real components; only the TurtleBot3 base, its tag reader and its safety
 feed are simulated. No ROS on the host, no account, no hardware. Download the
 evaluation bundle for your architecture from the
-[0.2.7 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.7) and run
+[0.2.8 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.8) and run
 these from its directory:
 
 ```sh
@@ -193,10 +193,11 @@ certification. Read [TRUST_BOUNDARY.md](TRUST_BOUNDARY.md) before deploying.
 
 The latency rows were measured on 2026-10-16 with an earlier build of the same gate
 and bridge, SROS2 `Enforce` on, one session per board, steady state after the first
-permitted command. They have not been re-measured since the gate changed (the
-session fatal latch, the fatal-report worker thread and the latch fallback that
-followed); those changes left the command path itself untouched, but that is a code
-reading, not a measurement. They are the time for the velocity command **topic** to reach the driver
+permitted command. They were measured with one permit lookup per command, the
+only mode then, and have not been re-measured since the gate changed (the session fatal latch,
+the fatal-report worker thread, the latch fallback that followed, and in 0.2.8 the default that
+takes the permit lookup off the command path). `CHANGELOG.md` gives a 2026-12-08 measurement of
+both lookup modes on a measurement build, not on the shipped images. They are the time for the velocity command **topic** to reach the driver
 node. They do not include, and PAIL does not touch, the driver, firmware or motor
 control loop below it (on a TurtleBot3 the OpenCR 20 ms motor loop; under
 ros2_control the `update_rate` loop). The first command after a new plan waits for

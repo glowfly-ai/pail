@@ -1,0 +1,34 @@
+# G61 TA-15: the ROS 2, DDS, gRPC and protobuf stacks in the gate image are not built with ThreadSanitizer.
+# Their internal synchronisation is invisible to it and shows up as races; only races in this package's code and
+# libpail_gate count. A report is suppressed only when the racing frame is inside one of these libraries.
+called_from_lib:libfastrtps.so
+called_from_lib:libfastcdr.so
+called_from_lib:librmw_fastrtps_cpp.so
+called_from_lib:librmw_fastrtps_shared_cpp.so
+called_from_lib:librcl.so
+called_from_lib:librclcpp.so
+called_from_lib:librcutils.so
+called_from_lib:librmw.so
+called_from_lib:librmw_implementation.so
+called_from_lib:libgrpc.so
+called_from_lib:libgrpc++.so
+called_from_lib:libgpr.so
+called_from_lib:libprotobuf.so
+called_from_lib:libspdlog.so
+called_from_lib:librcl_logging_spdlog.so
+# protobuf's start-up registration unlocks a mutex locked inside the uninstrumented libprotobuf (generated code is
+# instrumented, the library is not): "unlock of an unlocked mutex" at static initialisation, before any node exists.
+mutex:google::protobuf::internal::OnShutdownDestroyMessage
+# The report workers wait with std::condition_variable::wait_for. Under glibc 2.35 libstdc++ implements it with
+# pthread_cond_clockwait, which the GCC 11 ThreadSanitizer of the gate image does not intercept: the mutex the
+# wait released looks still held, and the next lock reads as "double lock". The workers are unchanged by G61.
+mutex:pail_pep_gate::StopReportWorker::*
+mutex:pail_pep_gate::StepReportWorker::*
+mutex:pail_pep_gate::FatalReportWorker::*
+# The same lost wait also makes TSan miss the order between the worker thread and the enqueuing thread on the
+# worker's own queue (guarded by the worker's mutex): reported as races inside the workers' members.
+race:*StopReportWorker*
+race:*StepReportWorker*
+race:*FatalReportWorker*
+# A mutex created inside the uninstrumented Fast DDS stack is unlocked from inside libstdc++ (thread start-up glue).
+called_from_lib:libstdc++.so.6

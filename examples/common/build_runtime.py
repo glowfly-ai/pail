@@ -21,6 +21,16 @@ JOBS=2
 
 class BuildRequired(ValueError):pass
 
+def source_date_epoch():
+    """0.2.8: the time every file of a built image carries (buildx rewrite-timestamp) and its creation time.
+    SOURCE_DATE_EPOCH from the environment when set, otherwise the start of the current UTC day: two builds of the
+    same inputs on the same day give the same image ID."""
+    value=os.environ.get('SOURCE_DATE_EPOCH')
+    if value is None:
+        return int(time.time())//86400*86400
+    if not re.fullmatch(r'[0-9]{1,12}',value.strip()):raise BuildRequired('SOURCE_DATE_EPOCH is not a whole number of seconds: %r'%value)
+    return int(value.strip())
+
 def call(argv,log=None,timeout=180):
     if log:
         with Path(log).open('a') as out:
@@ -188,8 +198,9 @@ class Builder:
             cmd+=['--platform','linux/'+architecture]
         if target:cmd+=['--target',target]
         for arg in args:cmd+=['--build-arg',arg]
+        cmd+=['--build-arg','SOURCE_DATE_EPOCH=%d'%source_date_epoch()]
         if output:cmd+=['--output','type=local,dest='+str(output)]
-        else:cmd+=['--load','-t',tag]
+        else:cmd+=['--output','type=docker,name='+tag+',rewrite-timestamp=true']
         cmd+=[str(root)]
         call(cmd,self.log,timeout=3600)
         if output:return None

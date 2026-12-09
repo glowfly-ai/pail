@@ -25,6 +25,7 @@
             <topic>cmd_vel</topic>
             <topic>pail/evidence</topic>
             <topic>pail/safety_state</topic>
+            <topic>pail/step_complete</topic>
             <!-- D §7.6 (F-CPP-7, OB4 커밋18): the gate observes the bridge's
                  reported deadman window to fill seal v2 key 27. Without this
                  rule an Enforce deployment cannot start the gate at all

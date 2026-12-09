@@ -266,7 +266,10 @@ rules that decision has to follow for the software's checks to mean anything.
   are still trusted until the bundle says otherwise.
 
 - **Retire a key through the revoked list, not by leaving it out.** A robot holding a permit under
-  a key the applied bundle lists as revoked stops with `ERR_REVOKED_KEY_ID`, and that is all. A key
+  a key the applied bundle lists as revoked stops with `ERR_REVOKED_KEY_ID`, and that is all for the
+  robot. Since 0.2.8 the Issuer also ends the plan whose token was refused that way: when the robot
+  trusts the key again, that plan does not resume by itself (before 0.2.8 it did, without a new
+  command); submit a new plan. A key
   that simply disappears from the bundle gives `ERR_UNKNOWN_KEY_ID`, which the Issuer reads as a
   forgery-class report: each robot holding a permit under that key is put under a safe stop and
   needs an operator `Unlock` of its own (`spec/API_SURFACES.md` §5.2).

@@ -28,6 +28,7 @@ const (
 	OperatorService_ApplyLock_FullMethodName          = "/pail.operator.v1.OperatorService/ApplyLock"
 	OperatorService_ReleaseLock_FullMethodName        = "/pail.operator.v1.OperatorService/ReleaseLock"
 	OperatorService_ListLocks_FullMethodName          = "/pail.operator.v1.OperatorService/ListLocks"
+	OperatorService_ListSafeStops_FullMethodName      = "/pail.operator.v1.OperatorService/ListSafeStops"
 )
 
 // OperatorServiceClient is the client API for OperatorService service.
@@ -52,6 +53,10 @@ type OperatorServiceClient interface {
 	ApplyLock(ctx context.Context, in *ApplyLockRequest, opts ...grpc.CallOption) (*LockResponse, error)
 	ReleaseLock(ctx context.Context, in *ReleaseLockRequest, opts ...grpc.CallOption) (*LockResponse, error)
 	ListLocks(ctx context.Context, in *ListLocksRequest, opts ...grpc.CallOption) (*ListLocksResponse, error)
+	// 0.2.8: the safe stops in force now. The issuer-wide state (NORMAL, SAFE_STOP or LOCKDOWN) and every robot
+	// under a robot-scoped safe stop, with when and why it was stopped. Read-only; refused with PERMISSION_DENIED to
+	// a caller the transport could not identify and to a certificate registered as a robot's. Unlock releases them.
+	ListSafeStops(ctx context.Context, in *ListSafeStopsRequest, opts ...grpc.CallOption) (*ListSafeStopsResponse, error)
 }
 
 type operatorServiceClient struct {
@@ -116,6 +121,15 @@ func (c *operatorServiceClient) ListLocks(ctx context.Context, in *ListLocksRequ
 	return out, nil
 }
 
+func (c *operatorServiceClient) ListSafeStops(ctx context.Context, in *ListSafeStopsRequest, opts ...grpc.CallOption) (*ListSafeStopsResponse, error) {
+	out := new(ListSafeStopsResponse)
+	err := c.cc.Invoke(ctx, OperatorService_ListSafeStops_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // OperatorServiceServer is the server API for OperatorService service.
 // All implementations must embed UnimplementedOperatorServiceServer
 // for forward compatibility
@@ -138,6 +152,10 @@ type OperatorServiceServer interface {
 	ApplyLock(context.Context, *ApplyLockRequest) (*LockResponse, error)
 	ReleaseLock(context.Context, *ReleaseLockRequest) (*LockResponse, error)
 	ListLocks(context.Context, *ListLocksRequest) (*ListLocksResponse, error)
+	// 0.2.8: the safe stops in force now. The issuer-wide state (NORMAL, SAFE_STOP or LOCKDOWN) and every robot
+	// under a robot-scoped safe stop, with when and why it was stopped. Read-only; refused with PERMISSION_DENIED to
+	// a caller the transport could not identify and to a certificate registered as a robot's. Unlock releases them.
+	ListSafeStops(context.Context, *ListSafeStopsRequest) (*ListSafeStopsResponse, error)
 	mustEmbedUnimplementedOperatorServiceServer()
 }
 
@@ -162,6 +180,9 @@ func (UnimplementedOperatorServiceServer) ReleaseLock(context.Context, *ReleaseL
 }
 func (UnimplementedOperatorServiceServer) ListLocks(context.Context, *ListLocksRequest) (*ListLocksResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListLocks not implemented")
+}
+func (UnimplementedOperatorServiceServer) ListSafeStops(context.Context, *ListSafeStopsRequest) (*ListSafeStopsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListSafeStops not implemented")
 }
 func (UnimplementedOperatorServiceServer) mustEmbedUnimplementedOperatorServiceServer() {}
 
@@ -284,6 +305,24 @@ func _OperatorService_ListLocks_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _OperatorService_ListSafeStops_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSafeStopsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OperatorServiceServer).ListSafeStops(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: OperatorService_ListSafeStops_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OperatorServiceServer).ListSafeStops(ctx, req.(*ListSafeStopsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // OperatorService_ServiceDesc is the grpc.ServiceDesc for OperatorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -314,6 +353,10 @@ var OperatorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListLocks",
 			Handler:    _OperatorService_ListLocks_Handler,
+		},
+		{
+			MethodName: "ListSafeStops",
+			Handler:    _OperatorService_ListSafeStops_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

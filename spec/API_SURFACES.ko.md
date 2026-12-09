@@ -18,6 +18,7 @@ PAIL 바깥의 무언가가 말을 걸거나 귀를 기울여야 하는 자리�
 | 거부 | gRPC 응답 필드 | 발급자 | 플릿 매니저·호출자 | §2 |
 | 증거 | ROS 2 토픽 `/pail/evidence` | 리더·카메라·운영 UI | 게이트 | §3 |
 | 안전 상태 | ROS 2 토픽 `/pail/safety_state` | 기계 안전 계층 | 게이트 | §4 |
+| 단계 완료 | ROS 2 토픽 `/pail/step_complete`(`pail_msgs/StepComplete`, 0.2.8) | 로봇 드라이버, 내비게이션 브리지 | 게이트 | `spec/SKILLS.md` `complete.signal` |
 | 정지 표명 | ROS 2 토픽 `/pail/stop_request` | 게이트 | 기계 안전 어댑터 | §4.4 |
 | 운영자 제어면 | gRPC `OperatorService` | 운영 도구 | 발급자 | §5 |
 
@@ -30,6 +31,7 @@ PAIL 바깥의 무언가가 말을 걸거나 귀를 기울여야 하는 자리�
 | 거부 | 계획·토큰 요청이 왜 통과하지 못했고 재시도해도 되는지를 호출자에게 알린다 | 발급자 → 플릿 매니저·호출자 | gRPC 응답의 `Denial` 필드 | `reason_code`, `disposition`, `severity`, `retry_after_ms`, 불리언 둘 | `disposition` 으로 분기하고 `severity` 로 경보하며 `retry_after_ms` 전에는 재시도하지 않는다 | §2.6 |
 | 증거 | 센서나 운영자가 대상에 대해 관측한 것을 주장한다 | 리더·카메라·운영 UI → 게이트 | `/pail/evidence` 메시지 | 없음(게이트가 소비하고, 판정은 허가에 나타난다) | 정책의 신선도 주기로 발행하고 `source` 등급을 정직하게 매긴다 | §3.4 |
 | 안전 상태 | 기계 자신의 안전 수준을 발행한다 | 기계 안전 계층 → 게이트 | `/pail/safety_state` | 없음 | 계속 발행한다; 낡은 상태는 정지다 | §4.2 |
+| 단계 완료 | `complete.signal` 이 `robot_report` 또는 `robot_report+evidence` 인 스킬의 진행 중인 단계가 끝났다고 알린다 | 로봇 드라이버·내비게이션 브리지 → 게이트 | `/pail/step_complete`(진행 중인 단계의 `token_id`(`/pail/permit` 에서 얻음)와 그 토큰의 스킬) | 게이트의 `/pail/gate_state`(`BLOCK ERR_TOKEN_CONSUMED`, 세부 `complete:<신호>`) | 단계가 끝나면 한 번 보낸다; 다른 토큰·스킬을 적은 보고와 스킬을 적지 않은 토큰이 쥔 단계의 보고는 무시된다; ROS 2 게이트의 명령은 스킬 `twist` 이므로 등록부의 `twist` 행이 `robot_report` 여야 한다(배포되는 등록부는 시간으로 끝낸다); 보내는 쪽은 이 토픽의 SROS2 발행 권한이 필요하다 | `spec/SKILLS.md` |
 | 정지 표명 | 기계에게 정지를 요청한다 | 게이트 → 기계 안전 어댑터 | `/pail/stop_request` | 어댑터 자신의 확인 경로 | 정지한 뒤 안전 계층이 풀 때까지 래치를 유지한다 | §4.4 |
 | 운영자 제어면 | unlock·revoke·컨텍스트 이벤트 읽기 | 운영 도구 → 발급자 | nonce 를 실은 `OperatorService` RPC | RPC 별 응답 | nonce 하한을 지키고 이벤트는 읽기 전용 문맥으로 다룬다 | §5 |
 
@@ -43,6 +45,11 @@ PAIL 바깥의 무언가가 말을 걸거나 귀를 기울여야 하는 자리�
 
 거부할 수 있는 모든 응답은 구조화된 `Denial` 을 싣는다. `SubmitActionPlanResponse` ·
 `SubmitTextCommandResponse` · `GetPlanStatusResponse` 에 있고, 상태가 거부일 때 채워진다.
+0.2.8부터 `GetPlanStatus` 는 실행 중에 발급자가 끝낸 계획(`FAILED`)에도 이것을 채운다. 원인의
+사유 코드(예: `ERR_WORLD_CHANGED`, `ERR_REVOKED_KEY_ID`, 게이트의 치명 보고 사유), 처분과 재시도
+하한, 무엇이 바뀌었는지 적은 세부(세계 변경이면 변경과 그 원인, 예: `mutation=HUMAN_ENTER …
+HUMAN_IN_ZONE`)다. 원인은 발급자를 재시작해도 남는다. 실행 중·완료·취소된 계획에는 `Denial` 이
+없다.
 
 이 응답들에는 자유 문자열 `rejected_reason` 도 있다. **거기서 분기하지 말 것.** 안정성
 보장이 없는 사람용 문자열이다. 기계가 읽는 계약은 `Denial` 뿐이다.
@@ -376,8 +383,9 @@ string reason
 
 <!-- source: sdk/proto/operator_service.proto -->
 
-RPC 여섯, 전부 발급자 쪽이다: `Unlock`, `RevokeIssuerKey`, `IngestContextEvent`, 그리고 잠금
-등록부의 `ApplyLock`·`ReleaseLock`·`ListLocks`. 로봇과 게이트는 이 중 어느 것도 보지 않는다.
+RPC 일곱, 전부 발급자 쪽이다: `Unlock`, `RevokeIssuerKey`, `IngestContextEvent`, 잠금
+등록부의 `ApplyLock`·`ReleaseLock`·`ListLocks`, 그리고 `ListSafeStops`(0.2.8, 5.2절). 로봇과
+게이트는 이 중 어느 것도 보지 않는다.
 이 절은 앞의 셋의 메시지 표를 싣는다. 잠금 등록부의 메시지와 소유 규칙은 실린 `.proto` 의
 주석에 적혀 있다.
 
@@ -473,8 +481,16 @@ production 기동은 그 스위치를 거부한다(`TRUST_BOUNDARY.md` 의 규�
 | 걸려 있지 않고 발급자는 `NORMAL`, 다른 로봇이 걸려 있음 | 거부 |
 | 걸린 것이 없음 | 받아들이고 바뀌는 것 없음 |
 
-걸린 로봇이 남으면 응답 끝에 `; N robot(s) still under a safe stop` 이 붙는다. 걸린 로봇을
-나열하는 RPC 는 없고 저널이 그 기록이다. 정지는 계획을 취소하지 않으므로, 원인(로봇이 더는
+걸린 로봇이 남으면 응답 끝에 `; N robot(s) still under a safe stop` 이 붙는다.
+`ListSafeStops`(0.2.8)가 지금 걸린 정지를 나열한다: 발급자 전체 상태(`NORMAL`·`SAFE_STOP`·
+`LOCKDOWN`)와, 걸린 로봇마다 `robot_id`·`since_unix_ms`·`reason_code`·그 로봇을 멈춘 보고의
+`report_id`(0.2.8 이전에 기록된 정지는 비어 있다). 전송 계층이 신원을 확인하지 못한
+호출자와, 로봇 등록부에 로봇(역할 `robot`)으로 등록된 인증서는 `PERMISSION_DENIED` 로 거부된다
+(`ListLocks` 는 로봇 인증서를 거부하지 않는다). `operator_cli -mode list-stops` 가 목록을 찍으며
+운영자 키가 필요 없다. 같은 보고(같은 로봇과 `report_id`)가 해제 뒤 다시 전달되면(재시도, 로봇
+에이전트 재시작 뒤 재전송) 그 로봇을 다시 멈추지 않는다(0.2.8, 발급자를 재시작한 뒤에도 같다).
+로봇이 이미 멈춘 동안 도착한 보고(연달아 온 보고)도 발급자를 재시작하기 전까지는 같다. 저널에는
+그 로봇을 멈춘 보고만 남기 때문이다. 새 보고와 `report_id` 가 없는 보고는 멈춘다. 정지는 계획을 취소하지 않으므로, 원인(로봇이 더는
 믿지 않는 키, 토큰 형식 불일치)이 남아 있으면 해제 뒤 다음 명령에서 다시 걸린다. 계획을
 취소하거나 원인을 먼저 고친다. 정지는 기록이 쓰였다면 재기동 뒤에도 남는다.
 

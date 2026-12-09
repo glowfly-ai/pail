@@ -226,3 +226,14 @@ func (r *Registry) LoadedDigest() string {
 	}
 	return r.loadedDigest
 }
+
+// IsRobot reports whether a certificate fingerprint is registered with the role robot (0.2.8, list row 24): an
+// operator read such as ListSafeStops is refused to a robot's certificate. The orchestrator and a certificate the
+// registry does not hold are not robots. A nil registry knows no robot.
+func (r *Registry) IsRobot(fingerprint string) bool {
+	if r == nil {
+		return false
+	}
+	e, ok := r.byFingerprint[fingerprint]
+	return ok && e.role == RoleRobot
+}
