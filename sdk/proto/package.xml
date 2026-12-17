@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pail_proto</name>
+  <version>0.2.10</version>
+  <description>PAIL wire contract: the .proto files the robot-side packages compile</description>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>cmake</buildtool_depend>
+
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

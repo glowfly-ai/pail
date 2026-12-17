@@ -1,8 +1,9 @@
 # PAIL PEP gate container — public-tree build. ROS 2 Humble by default; the base image is an argument so that
 # the same recipe builds the Jazzy gate (examples/common/ros_distro.py holds the pinned references).
 #
-# Includes the gate, standalone decision library and motion bridge.
-ARG PAIL_ROS_BASE=ros:humble-ros-base@sha256:d9f14e84747bea639a65e00cf871d2c68ae55385d2acf6239614de0cadb41dcc
+# Includes the gate, the decision library and the motion bridge. Since 0.2.9 the library (pail_gate) and the interface
+# definitions (pail_proto) are packages of the same workspace: colcon builds them first and the gate links the library.
+ARG PAIL_ROS_BASE=ros:humble-ros-base@sha256:3a72f759499e2d5e858df326c164a3c88b37760a41db03543b48fe2399cb9e87
 FROM ${PAIL_ROS_BASE}
 
 SHELL ["/bin/bash", "-lc"]
@@ -14,29 +15,44 @@ COPY robot/pail_msgs ./src/pail_msgs
 COPY robot/pail_deploy_guard ./src/pail_deploy_guard
 COPY robot/pail_pep_gate ./src/pail_pep_gate
 COPY robot/pail_motion_bridge ./src/pail_motion_bridge
-COPY libpail_gate /opt/libpail_gate
+COPY robot/pail_robot ./src/pail_robot
+COPY libpail_gate ./src/pail_gate
 COPY spec/vectors/token/tokens.vec /opt/spec/vectors/token/tokens.vec
 COPY spec/vectors/keyring_bundle/vectors.json /opt/spec/vectors/keyring_bundle/vectors.json
-# Proto files needed for grpc++ stub generation at gate build time.
-COPY sdk/proto ./proto
-# COPY preserves checkout modes and git does not track the read bit. With
-# --symlink-install the install tree symlinks back into src, so a narrow mode
-# in src is a narrow mode in install — the non-root user below then cannot
-# read its own image's files. Widen BEFORE colcon build.
-RUN chmod -R go+rX /opt/pail_ws/src /opt/pail_ws/proto /opt/libpail_gate
+# The interface definitions, as the package pail_proto: the library and the gate generate their code from its install.
+COPY sdk/proto ./src/pail_proto
+# COPY preserves checkout modes and git does not track the read bit. An install
+# step may keep the mode of its source (the copies of Python package files do),
+# so a narrow mode in src can become a narrow mode in install — the non-root
+# user below then cannot read its own image's files. Widen BEFORE colcon build.
+RUN chmod -R go+rX /opt/pail_ws/src
 
 # 0.2.8: the install logs and the ldconfig cache are removed in the same step, so two builds of the same inputs
 # give the same layer. SOURCE_DATE_EPOCH (build_runtime.py) makes Python byte-code headers independent of the day.
+# 0.2.10: libc6, libc-bin and libdbus-1-3 are named although the base holds them: the security pockets publish fixed
+# glibc (CVE-2026-136270) and dbus (CVE-2026-143951) builds that the pinned bases predate. Naming an installed package
+# upgrades exactly it and the packages of the same source apt pulls with it (libc6-dev, libc-dev-bin, ...); no general
+# upgrade runs. pail_floor then checks EVERY installed package of the source against the fixed build. Jazzy (noble)
+# has no floor: no fixed noble build was checked in a noble image, so it gets the named install only.
+# 0.2.10 (owner decision 2026-12-16): fzf (an Ubuntu package ros-lyrical-ros2cli depends on, built with an old Go)
+# and /usr/bin/pebble (a file of the Ubuntu 26.04 base, owned by no package) are removed; PAIL runs neither, and
+# both carried fixable Go findings. The build fails when either is still there.
 ARG SOURCE_DATE_EPOCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake procps libbrotli1 \
+    build-essential cmake procps libbrotli1 libc6 libc-bin libdbus-1-3 $(if [ "$ROS_DISTRO" = lyrical ]; then echo libssl-dev; fi) \
     pkg-config \
     libprotobuf-dev protobuf-compiler \
     libgrpc++-dev protobuf-compiler-grpc \
     libsodium-dev \
     libyaml-cpp-dev \
-  && . /etc/os-release && case "$VERSION_CODENAME" in jammy) f=1.0.9-2ubuntu0.1;; noble) f=1.1.0-2ubuntu0.1;; *) echo "no patched libbrotli1 version is recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
+  && if dpkg-query -W -f='${db:Status-Abbrev}' fzf 2>/dev/null | grep -q '^ii'; then dpkg --purge --force-depends fzf; fi \
+  && rm -f /usr/bin/pebble \
+  && ! command -v fzf && test ! -e /usr/bin/pebble \
+  && . /etc/os-release && case "$VERSION_CODENAME" in jammy) f=1.0.9-2ubuntu0.1;; noble) f=1.1.0-2ubuntu0.1;; resolute) f=1.2.0-3ubuntu0.1;; *) echo "no patched libbrotli1 version is recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libbrotli1)" ge "$f" \
+  && pail_floor() { n=0; for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${source:Package} ${binary:Package}\n' | awk -v s="$1" '$1 == "ii" && $2 == s {print $3}'); do n=$((n+1)); v=$(dpkg-query -W -f='${Version}' "$p"); dpkg --compare-versions "$v" ge "$2" || { echo "$p $v is older than the fixed $1 build $2" >&2; return 1; }; echo "fixed $1 >= $2: $p $v"; done; [ "$n" -gt 0 ] || { echo "no installed package of source $1" >&2; return 1; }; } \
+  && case "$VERSION_CODENAME" in jammy) glibc=2.35-0ubuntu3.19 dbus=1.12.20-2ubuntu4.3;; resolute) glibc=2.43-2ubuntu2.8 dbus=1.16.2-2ubuntu4.1;; noble) glibc= dbus=;; *) echo "no fixed glibc and dbus versions are recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
+  && if [ -n "$glibc" ]; then pail_floor glibc "$glibc" && pail_floor dbus "$dbus"; fi \
   && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
 
 # ON by default here: the end-to-end path (token_provider_mode=grpc) needs the
@@ -44,13 +60,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG PAIL_ENABLE_GRPC=ON
 ARG PAIL_BUILD_JOBS=2
 
+# 0.2.9: BUILD_TESTING=ON is stated because the decision library builds its tests only when asked (the ROS packages
+# build theirs by default); PAIL_GATE_REPO_ROOT names where the vector files copied above sit.
 # 0.2.8: BuildKit's per-build TRACEPARENT would land in colcon's environment snapshot, and colcon and CMake name
 # their bookkeeping after the build time. The build tree stays (the image's CTest runs from it); those files go.
+# 0.2.9: no --symlink-install. Every package of the workspace is now an ament or CMake package by its manifest, and
+# that option would turn the install tree (the node executables included) into links into the build tree. The
+# install tree holds copies and does not lean on the build tree or the source tree.
 RUN source /opt/ros/${ROS_DISTRO}/setup.bash \
+  && dual=OFF && if [ "$ROS_DISTRO" = lyrical ]; then dual=ON; fi \
   && unset TRACEPARENT \
-  && MAKEFLAGS="-j${PAIL_BUILD_JOBS}" colcon build --symlink-install --merge-install --executor sequential \
+  && MAKEFLAGS="-j${PAIL_BUILD_JOBS}" colcon build --merge-install --executor sequential \
        --event-handlers console_direct+ \
-       --cmake-args -DPAIL_ENABLE_GRPC=${PAIL_ENABLE_GRPC} \
+       --cmake-args -DPAIL_GATE_DUAL=${dual} -DPAIL_ENABLE_GRPC=${PAIL_ENABLE_GRPC} -DBUILD_TESTING=ON -DPAIL_GATE_REPO_ROOT=/opt \
   && rm -rf /opt/pail_ws/log /opt/pail_ws/build/*/.cmake/api/v1/reply \
   && rm -f /opt/pail_ws/build/*/CMakeFiles/CMakeOutput.log \
   && ls -la /opt/pail_ws/install
@@ -65,7 +87,10 @@ RUN chmod 0644 /etc/pail/policy.yaml /etc/pail/sros2_policy.xml
 # share the blackbox volume and UDS directory.
 #
 # Must come BEFORE the VOLUME declaration. /home/pail is not decoration:
-# rclcpp creates $HOME/.ros/log during startup and aborts if it cannot.
+# with file logging on, rclcpp creates $HOME/.ros/log during startup and aborts
+# if it cannot. The gate and bridge start scripts pass
+# --disable-external-lib-logs, so those two nodes log to the console only and do
+# not create it; the home stays for other ROS processes started in this image.
 # Pre-existing named volumes do not receive this chown (see Dockerfile.cloud).
 #
 # /var/lib/pail_keyring: in bundle mode the gate REFUSES TO START (exit 78) if
@@ -82,13 +107,14 @@ VOLUME ["/var/log/pail_blackbox"]
 
 ENV ROS_DOMAIN_ID=0
 
-COPY docker/entrypoints/_pail_preflight.sh /usr/local/bin/_pail_preflight.sh
-COPY docker/entrypoints/pep_gate_entrypoint.sh /usr/local/bin/pep_gate_entrypoint.sh
+# The start scripts come from their packages (the same files the packages install under lib/<package>/).
+COPY robot/pail_deploy_guard/scripts/_pail_preflight.sh /usr/local/bin/_pail_preflight.sh
+COPY robot/pail_pep_gate/scripts/pep_gate_entrypoint.sh /usr/local/bin/pep_gate_entrypoint.sh
 # The private-key-mode predicate must be the SAME file at generation time
 # (scripts/) and at run time (this image) — two copies would let a divergence
 # read as a pass.
-COPY docker/entrypoints/motion_bridge_entrypoint.sh /usr/local/bin/motion_bridge_entrypoint.sh
-COPY scripts/_keymode.sh /usr/local/bin/_keymode.sh
+COPY robot/pail_motion_bridge/scripts/motion_bridge_entrypoint.sh /usr/local/bin/motion_bridge_entrypoint.sh
+COPY robot/pail_deploy_guard/scripts/_keymode.sh /usr/local/bin/_keymode.sh
 # Absolute modes — shell scripts are read to be interpreted (see above).
 RUN chmod 0755 /usr/local/bin/_pail_preflight.sh \
                 /usr/local/bin/pep_gate_entrypoint.sh \

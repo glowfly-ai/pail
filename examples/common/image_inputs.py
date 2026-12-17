@@ -39,9 +39,11 @@ ROLES = {
     'tb3_gate': 'docker/Dockerfile.gate',
 }
 # 0.2.6: roles some architectures add to the three every bundle has. The Jazzy gate (amd64) is the gate recipe on the
-# Jazzy base; which architectures build which role is target_platform.image_roles, read through roles(arch).
+# Jazzy base, and since 0.2.9 the Lyrical gate (arm64) the same recipe on the Lyrical base; which architectures build
+# which role is target_platform.image_roles, read through roles(arch).
 VARIANT_ROLES = {
     'tb3_gate_jazzy': 'docker/Dockerfile.gate',
+    'tb3_gate_lyrical': 'docker/Dockerfile.gate',
 }
 ARCHITECTURES = ('arm64', 'amd64')
 # Not inputs. Release identity travels in labels: the same inputs under another release id are the same image.

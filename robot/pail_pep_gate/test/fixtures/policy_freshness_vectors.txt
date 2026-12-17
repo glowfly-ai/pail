@@ -1,0 +1,441 @@
+# Test vectors for the two freshness values a gate start reads from the policy file:
+#   preconditions[id=safety_feed].freshness_ms and preconditions[id=evidence_claim].freshness_ms
+#
+# Format: a vector starts at "== <name>"; "expect:" is "ok <safety_feed> <evidence_claim>" or "fail";
+# an optional "note:" line; then the YAML document, each line prefixed with "| ".
+# Every vector is a document that holds only what these two values depend on (the section, the
+# entries, their ids and freshness_ms); the other fields of the entries are always valid.
+#
+# The expected results are the rule of the gate node's own policy reader: the start-up check and
+# the node must agree on every vector, so that a policy the check accepts is never one the node
+# reads differently. Range limits are not part of this rule (a later check owns them).
+# A vector is never removed or relaxed to make a run pass.
+== int_plain
+expect: ok 1000 2000
+note: the shape of the shipped policy
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== int_other_values
+expect: ok 250 750
+note: the values come from the file
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 250
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 750
+|     exempt_in_progress_step: false
+
+== entries_in_reverse_order
+expect: ok 1000 2000
+note: output order is safety_feed then evidence_claim, whatever the file order
+| preconditions:
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+
+== quoted_double
+expect: ok 1000 2000
+note: a quoted number converts
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: "1000"
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== quoted_single
+expect: ok 1000 2000
+note: a quoted number converts
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: '1000'
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== hexadecimal
+expect: ok 1000 2000
+note: base prefix is honoured
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 0x3E8
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== leading_zero_is_octal
+expect: ok 8 2000
+note: base prefix is honoured
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 010
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== plus_sign
+expect: ok 1000 2000
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: +1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== negative
+expect: ok -5 2000
+note: read as written; the range check is a later, separate refusal
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: -5
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== zero
+expect: ok 0 2000
+note: read as written; the range check is a later, separate refusal
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 0
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== evidence_quoted
+expect: ok 1000 2000
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: "2000"
+|     exempt_in_progress_step: false
+
+== boolean_true
+expect: fail
+note: a boolean is not 1
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: true
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== boolean_false
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: false
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== real_number
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000.5
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== real_number_zero_fraction
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000.0
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== exponent
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1e3
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== unit_suffix
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000ms
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== digit_separator
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1_000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== too_large_for_int
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 99999999999
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== empty_value
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms:
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== null_tilde
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: ~
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== sequence_value
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: [1000]
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== map_value
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: {a: 1000}
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== evidence_boolean
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: true
+|     exempt_in_progress_step: false
+
+== duplicate_id_last_wins
+expect: ok 1500 2000
+note: two entries with one id: the later value
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1500
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== duplicate_id_first_unreadable
+expect: fail
+note: an unreadable value refuses even when a later entry is readable
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: true
+|     exempt_in_progress_step: true
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== key_missing_safety
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== key_missing_evidence
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     exempt_in_progress_step: false
+
+== entry_missing_safety
+expect: fail
+| preconditions:
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+
+== entry_missing_evidence
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+
+== other_entry_value_not_read
+expect: ok 1000 2000
+note: only the two named entries are read
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+|   - id: something_else
+|     class: must_check_live
+|     freshness_ms: true
+|     exempt_in_progress_step: false
+
+== element_not_a_map
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+|   - 5
+
+== element_without_id
+expect: fail
+| preconditions:
+|   - id: safety_feed
+|     class: must_check_live
+|     freshness_ms: 1000
+|     exempt_in_progress_step: true
+|   - id: evidence_claim
+|     class: must_check_live
+|     freshness_ms: 2000
+|     exempt_in_progress_step: false
+|   - class: must_check_live
+|     freshness_ms: 5
+|     exempt_in_progress_step: false
+
+== section_absent
+expect: fail
+| evidence:
+|   required: true
+
+== section_not_a_sequence
+expect: fail
+| preconditions:
+|   id: safety_feed
+|   freshness_ms: 1000
+
+== section_empty_sequence
+expect: fail
+| preconditions: []

@@ -32,9 +32,13 @@ import (
 // The pubkey field name ed25519_public_key_base64 is canonical — the C++ PEP
 // scans for it.
 type KeyringEntry struct {
-	KeyID        string `json:"key_id"`
-	PublicKeyB64 string `json:"ed25519_public_key_base64"`
-	Role         string `json:"role"`
+	EdGeneration      uint64 `json:"ed_generation,omitempty"`
+	MLGeneration      uint64 `json:"ml_generation,omitempty"`
+	MLKeyID           string `json:"ml_key_id,omitempty"`
+	MLDSA65SPKIBase64 string `json:"mldsa65_spki_base64,omitempty"`
+	KeyID             string `json:"key_id"`
+	PublicKeyB64      string `json:"ed25519_public_key_base64"`
+	Role              string `json:"role"`
 }
 
 type Keyring struct {

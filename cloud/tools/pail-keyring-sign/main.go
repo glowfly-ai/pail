@@ -15,12 +15,15 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -90,11 +93,26 @@ prepare-revoke and init-floor never read the root private key.
 
 func cmdGenRoot(args []string) error {
 	fs := flag.NewFlagSet("gen-root", flag.ExitOnError)
+	pq := fs.Bool("pq", false, "also generate ML-DSA-65 seed at OUT.pq")
 	out := fs.String("out", "", "output root key file (JSON)")
 	keyID := fs.String("key-id", "root-1", "root key id")
 	_ = fs.Parse(args)
 	if *out == "" {
 		return fmt.Errorf("--out required")
+	}
+	if *pq {
+		key, e := mldsa.GenerateKey(mldsa.MLDSA65())
+		if e != nil {
+			return e
+		}
+		der, e := x509.MarshalPKIXPublicKey(key.PublicKey())
+		if e != nil {
+			return e
+		}
+		if e = writeAtomic(*out+".pq", key.Bytes(), 0600); e != nil {
+			return e
+		}
+		fmt.Printf("ROOT_PQ_PUBKEY_B64=%s\n", base64.StdEncoding.EncodeToString(der))
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -121,6 +139,9 @@ func cmdGenRoot(args []string) error {
 
 func cmdSign(args []string) error {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
+	schema := fs.Int("schema", 1, "1 or 2")
+	both := fs.Bool("both", false, "write legacy OUT and dual OUT.v2")
+	seed := fs.String("root-pq", "", "ML-DSA-65 seed")
 	rootPath := fs.String("root", "", "root key file (JSON, holds private key)")
 	payloadPath := fs.String("payload", "", "payload JSON to sign (signed byte-for-byte)")
 	out := fs.String("out", "", "output bundle file")
@@ -144,6 +165,49 @@ func cmdSign(args []string) error {
 		return fmt.Errorf("read payload: %w", err)
 	}
 	warnDevKey(payloadBytes)
+	if *schema != 1 && *schema != 2 {
+		return fmt.Errorf("unsupported schema")
+	}
+	if *both || *schema == 2 {
+		p, e := crypto.ParsePayloadV2(payloadBytes)
+		if e != nil {
+			return e
+		}
+		info, e := os.Lstat(*seed)
+		if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 32 {
+			return fmt.Errorf("protected 32-byte --root-pq required")
+		}
+		raw, e := os.ReadFile(*seed)
+		if e != nil {
+			return e
+		}
+		defer clear(raw)
+		key, e := mldsa.NewPrivateKey(mldsa.MLDSA65(), raw)
+		if e != nil {
+			return e
+		}
+		sig, e := key.Sign(nil, append([]byte(crypto.BundleDomainV2), payloadBytes...), nil)
+		if e != nil {
+			return e
+		}
+		enc := base64.StdEncoding.EncodeToString
+		v := crypto.BundleEnvelopeV2{BundleEnvelope: crypto.BundleEnvelope{SchemaVersion: 2, RootKeyID: jf.KeyID, PayloadB64: enc(payloadBytes), RootSigB64: enc(ed25519.Sign(priv, payloadBytes))}, RootPQKeyID: jf.KeyID + "-pq", RootPQSigB64: enc(sig)}
+		dual, e := json.MarshalIndent(v, "", "  ")
+		if e != nil {
+			return e
+		}
+		if !*both {
+			return writeAtomic(*out, dual, 0644)
+		}
+		payloadBytes, e = json.Marshal(crypto.LegacyProjection(*p))
+		if e != nil {
+			return e
+		}
+		if e = writeAtomic(*out+".v2", dual, 0644); e != nil {
+			return e
+		}
+	}
+
 	bundle, err := crypto.BuildBundle(ed25519.PrivateKey(priv), jf.KeyID, payloadBytes)
 	if err != nil {
 		return err
@@ -157,6 +221,7 @@ func cmdSign(args []string) error {
 
 func cmdVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	pqFlag(fs)
 	rootPubPath := fs.String("root-pub", "", "file with base64 root public key")
 	bundlePath := fs.String("bundle", "", "bundle file to verify")
 	_ = fs.Parse(args)
@@ -171,7 +236,7 @@ func cmdVerify(args []string) error {
 	if err != nil {
 		return fmt.Errorf("read bundle: %w", err)
 	}
-	p, _, err := crypto.VerifyBundle(raw, rootPub)
+	p, _, err := crypto.InspectTrustBundle(raw, rootPub)
 	if err != nil {
 		return err
 	}
@@ -182,6 +247,8 @@ func cmdVerify(args []string) error {
 
 func cmdInspect(args []string) error {
 	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
+	pqFlag(fs)
+	root := fs.String("root-pub", "", "approved Ed25519 root")
 	bundlePath := fs.String("bundle", "", "bundle file to inspect")
 	_ = fs.Parse(args)
 	if *bundlePath == "" {
@@ -194,6 +261,15 @@ func cmdInspect(args []string) error {
 	var env crypto.BundleEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return fmt.Errorf("parse envelope: %w", err)
+	}
+	if env.SchemaVersion != 1 {
+		pub, e := readRootPub(*root)
+		if e != nil {
+			return e
+		}
+		if _, _, e = crypto.InspectTrustBundle(raw, pub); e != nil {
+			return e
+		}
 	}
 	pb, err := base64.StdEncoding.DecodeString(env.PayloadB64)
 	if err != nil {
@@ -267,12 +343,25 @@ func readRootPub(path string) (ed25519.PublicKey, error) {
 }
 
 func writeAtomic(path string, b []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, perm); err != nil {
-		return fmt.Errorf("write tmp: %w", err)
+	f, e := os.CreateTemp(filepath.Dir(path), ".km2-*")
+	if e != nil {
+		return e
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("rename: %w", err)
+	defer os.Remove(f.Name())
+	if e = f.Chmod(perm); e == nil {
+		_, e = f.Write(b)
 	}
-	return nil
+	if e == nil {
+		e = f.Sync()
+	}
+	if ce := f.Close(); e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), path)
+}
+func pqFlag(fs *flag.FlagSet) {
+	fs.Func("root-pq-pub", "ML-DSA-65 SPKI base64 file", func(s string) error { return os.Setenv("PAIL_ROOT_PQ_PUBKEY_FILE", s) })
 }

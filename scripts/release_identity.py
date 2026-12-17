@@ -19,15 +19,35 @@ ARTIFACT_KEYS = ('full', 'core', 'issuer')
 # it. The rc form (`x.y.z-rc.<yyyymmdd>.<n>`) belongs to schema 2 and is not accepted here.
 # fullmatch, not match: a trailing space or newline must stay a rejection.
 SCHEMA3_RELEASE = re.compile(r'\d+\.\d+\.\d+(?:-preview\.\d+)?')
+# The ROS 2 packages built from this source, each with its directory in the development tree (beside the identity
+# root, which is `oss/` there) and in the public Core (under the identity root). The `<version>` of each `package.xml`
+# is the release identifier; `--write` sets it. A ROS package version is three numbers, so a preview identifier cannot
+# be carried by a manifest.
+PACKAGE_DIRECTORIES = (
+    ('pail_proto', 'proto', 'sdk/proto'),
+    ('pail_gate', 'libpail_gate', 'libpail_gate'),
+    ('pail_msgs', 'pail_ws/src/pail_msgs', 'robot/pail_msgs'),
+    ('pail_deploy_guard', 'pail_ws/src/pail_deploy_guard', 'robot/pail_deploy_guard'),
+    ('pail_pep_gate', 'pail_ws/src/pail_pep_gate', 'robot/pail_pep_gate'),
+    ('pail_motion_bridge', 'pail_ws/src/pail_motion_bridge', 'robot/pail_motion_bridge'),
+    ('pail_robot', 'pail_ws/src/pail_robot', 'robot/pail_robot'),
+)
+MANIFEST_VERSION = re.compile(rb'<version>[^<]*</version>')
+ROS_PACKAGE_VERSION = re.compile(r'\d+\.\d+\.\d+')
 
 
 def optional_archives(release):
-    """File names of the optional image archives of one release: the ROS 2 Jazzy gate of the Linux amd64 delivery.
+    """File names of the optional image archives of one release: the ROS 2 Jazzy gate of the Linux amd64 delivery and,
+    since 0.2.9, the ROS 2 Lyrical gate of the Linux ARM64 delivery.
 
     These are NOT identity artifacts. release.json keeps naming the four of the Linux ARM64 set; an optional archive is
     a separate, optional delivery that a bundle is complete without. Its name is made in one place, the role table
     `examples/common/target_platform.py` of the tree this script belongs to (beside `scripts/` in the public Core,
     under `oss/` in the development tree), and is read from there so that RELEASE.md cannot spell it another way."""
+    return [row['name'] for row in _optional_rows(_role_table(), release)]
+
+
+def _role_table():
     here = Path(__file__).resolve().parents[1]
     for base in (here, here / 'oss'):
         path = base / 'examples' / 'common' / 'target_platform.py'
@@ -35,8 +55,29 @@ def optional_archives(release):
             spec = importlib.util.spec_from_file_location('pail_release_identity_target_platform', path)
             table = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(table)
-            return [row['name'] for arch in table.ARCHITECTURES for row in table.image_archives(release, arch) if row['optional']]
+            return table
     raise ValueError('examples/common/target_platform.py is not beside scripts/: the name of the optional image archive cannot be read')
+
+
+def _optional_rows(table, release):
+    return [{'name': row['name'], 'architecture': arch, 'role': role}
+            for arch in table.ARCHITECTURES for row in table.image_archives(release, arch) if row['optional'] for role in row['roles']]
+
+
+def optional_archive_rows(release):
+    """Every optional image archive of one release with the architecture whose delivery has it and its image role."""
+    return _optional_rows(_role_table(), release)
+
+
+def optional_archive_sentences(release):
+    """One line per optional archive for RELEASE.md, so that a document without it differs by exactly that line. What
+    the archive holds and who needs it are the role's own sentences (target_platform.OPTIONAL_PURPOSE)."""
+    table = _role_table()
+    label = {'arm64': 'ARM64', 'amd64': 'amd64'}
+    return ['The Linux %s delivery also has one optional image archive, `%s`: %s. It is a separate download, not inside the offline bundle, '
+            'and it is verified and loaded like the other image archives. %s\n'
+            % (label[row['architecture']], row['name'], table.OPTIONAL_PURPOSE[row['role']]['release'], table.OPTIONAL_PURPOSE[row['role']]['release_need'])
+            for row in _optional_rows(table, release)]
 
 
 def is_final_release(release):
@@ -119,10 +160,7 @@ def block(identity, kind):
                     "the evaluation bootstrap `…-linux-amd64.zip`, the offline bundle `…-linux-amd64-offline.zip`,\n"
                     "the Core runtime images `…-linux-amd64-images.tar` and the Issuer image `…-linux-amd64-image.tar`;\n"
                     "its `images.lock.json` says `amd64` and its VALIDATION names its own image identities.\n"
-                    + ''.join(
-                        # One line per optional archive, so that a document without it differs by exactly that line.
-                        f"The Linux amd64 delivery also has one optional image archive, `{name}`: the ROS 2 Jazzy gate image for the Isaac Sim 6.2.0 example. It is a separate download, not inside the offline bundle, and it is verified and loaded like the other image archives. A TurtleBot3 evaluation does not need it; an Isaac Sim 6.2.0 (Jazzy) profile needs it.\n"
-                        for name in optional_archives(release)) +
+                    + ''.join(optional_archive_sentences(release)) +
                     "Each ZIP and TAR travels with a `.sha256` and a `.manifest.json`. Which set to use is decided by the\n"
                     "Docker daemon's CPU architecture, not by preference (the launcher refuses the other one).\n\n"
                     "Core builds and tests without the Issuer; the gate runs fail-closed until an issuer is present.\n"
@@ -192,6 +230,39 @@ def generated_document(text, identity):
     return text
 
 
+def manifest_paths(root):
+    """The seven `package.xml` files of the tree that `root` is the identity root of; an empty list for a tree without
+    the packages (an evaluation bundle, a test tree of the identity files alone).
+
+    A tree that holds one of them has to hold all seven: a layout with a manifest missing is refused, not written in part."""
+    base = Path(root).resolve()  # resolved: the parent of a relative `.` is `.`, not the directory above
+    for column, top in ((2, base), (1, base.parent)):
+        found = [(row[column], top.joinpath(row[column], 'package.xml')) for row in PACKAGE_DIRECTORIES]
+        if any(path.is_file() for _, path in found):
+            missing = [directory + '/package.xml' for directory, path in found if not path.is_file()]
+            if missing:
+                raise ValueError('Package manifest missing: ' + ', '.join(missing))
+            return [path for _, path in found]
+    return []
+
+
+def manifests_with_release(root, release):
+    """{path: bytes} of every package manifest with its version set to `release`. Only the version element changes.
+    Nothing is written here: the caller writes after every input has been accepted."""
+    paths = manifest_paths(root)
+    if paths and not ROS_PACKAGE_VERSION.fullmatch(release):
+        raise ValueError('Release identifier %r is not a ROS package version (x.y.z): the package manifests '
+                         'cannot carry it' % release)
+    out = {}
+    for path in paths:
+        data = path.read_bytes()
+        count = len(MANIFEST_VERSION.findall(data))
+        if count != 1:
+            raise ValueError('%s: %d version elements, expected exactly one' % (path, count))
+        out[path] = MANIFEST_VERSION.sub(lambda _: b'<version>' + release.encode() + b'</version>', data)
+    return out
+
+
 def validate_identity(root):
     identity = load_identity(root)
     if (root / 'VERSION').read_text().strip() != identity['release_id']:
@@ -225,17 +296,26 @@ def validate_identity(root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
-    ap.add_argument('--write', action='store_true', help='Maintainer: update VERSION and marked RELEASE.md blocks')
+    ap.add_argument('--write', action='store_true',
+                    help='Maintainer: update VERSION, the marked RELEASE.md blocks and the version of the ROS 2 package manifests')
     args = ap.parse_args()
     try:
+        manifests = None
         if args.write:
             identity = load_identity(args.root)
             path = args.root / 'RELEASE.md'
             doc = generated_document(path.read_text(), identity)
+            # The manifests and RELEASE.md are read and accepted before the first file is written: a manifest that is
+            # refused leaves the tree as it was. The agreement of the whole identity is checked after the write, as before.
+            manifests = manifests_with_release(args.root, identity['release_id'])
+            for manifest, data in manifests.items():
+                manifest.write_bytes(data)
             path.write_text(doc)
             (args.root / 'VERSION').write_text(identity['release_id'] + '\n')
         identity = validate_identity(args.root)
         print('RELEASE_IDENTITY: PASS ' + json.dumps(identity))
+        if manifests is not None:
+            print('RELEASE_IDENTITY: package manifests set to %s: %d' % (identity['release_id'], len(manifests)))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print('RELEASE_IDENTITY: FAIL ' + str(exc))

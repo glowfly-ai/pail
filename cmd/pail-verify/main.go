@@ -23,6 +23,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -80,6 +81,18 @@ func run(args []string) int {
 	cmd, rest := args[0], args[1:]
 
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	var pq *mldsa.PublicKey
+	fs.Func("pq-key", "raw ML-DSA-65 public key; require <note>.mldsa65 over every complete signed note", func(path string) error {
+		if path == "" || pq != nil {
+			return errors.New("specify exactly one nonempty PQ key path")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		pq, err = mldsa.NewPublicKey(mldsa.MLDSA65(), b)
+		return err
+	})
 	vkey := fs.String("vkey", "", "file holding the log's verifier key line")
 	origin := fs.String("origin", "", "expected log origin")
 	note := fs.String("note", "", "signed checkpoint note")
@@ -106,6 +119,9 @@ func run(args []string) int {
 	}
 
 	tr, err := loadTrust(*vkey, *origin)
+	if err == nil {
+		tr.pq = pq
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "CANNOT-VERIFY: %v\n", err)
 		return exitCannot
@@ -133,6 +149,7 @@ func run(args []string) int {
 // --- trust root -------------------------------------------------------------
 
 type trust struct {
+	pq     *mldsa.PublicKey
 	name   string
 	origin string
 	hint   []byte
@@ -210,6 +227,17 @@ func authenticateFile(path string, tr *trust, label string) (*checkpoint, int) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "CANNOT-VERIFY: %s: %v\n", label, err)
 		return nil, exitCannot
+	}
+	if tr.pq != nil {
+		sig, err := os.ReadFile(path + ".mldsa65")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "CANNOT-VERIFY: %s: %v\n", label, err)
+			return nil, exitCannot
+		}
+		if mldsa.Verify(tr.pq, data, sig, nil) != nil {
+			fmt.Fprintf(os.Stderr, "FINDING: %s: invalid ML-DSA-65 signature\n", label)
+			return nil, exitFinding
+		}
 	}
 	cp, err := authenticate(data, tr)
 	if err != nil {

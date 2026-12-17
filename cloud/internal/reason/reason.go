@@ -168,6 +168,15 @@ var table = []Entry{
 	// PERMANENT: 같은 키로 다시 보내면 언제 보내도 같은 답이다. 하한은 두지
 	// 않는다(PERMANENT 항의 관례).
 	{Code: "ERR_REVOKED_KEY_ID", Value: 0x44, Plane: PlaneBurst, Disposition: DispPermanent, Severity: SevSuspectedTamper},
+	// PQC D06 (2026-12-12): a gate built without dual-signature support was told
+	// to require dual signatures (PAIL_DUAL_TRUST_FILE). Every token signed by a
+	// trusted key is refused at verify time (an unknown key_id is still
+	// ERR_UNKNOWN_KEY_ID, looked up first), so it rides the burst like ERR_TAMPERED. The build and the
+	// configuration disagree: not evidence of tampering (ANOMALY), and resending
+	// or waiting never clears it — an operator rebuilds or reconfigures
+	// (CONDITIONAL, 5 s like the other configuration faults).
+	{Code: "ERR_DUAL_UNAVAILABLE", Value: 0x45, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+	{Code: "ERR_TRUST_UNAVAILABLE", Value: 0x46, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
 
 	// 0x5X 가용성·이슈어 상태
 	{Code: "ERR_ISSUER_UNREACHABLE", Value: 0x50, Plane: PlaneLocal, Disposition: DispTransient, Severity: SevAnomaly, FloorMS: 2000},
@@ -281,6 +290,17 @@ var table = []Entry{
 	{Code: "ERR_BUNDLE_CLOCK", Value: 0x8B, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
 	{Code: "ERR_BUNDLE_LIFETIME", Value: 0x8C, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
 	{Code: "ERR_BUNDLE_POLICY", Value: 0x8D, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+	// PQC D06 (2026-12-12): PAIL_DUAL_TRUST_FILE is set but empty, missing or
+	// malformed; LoadTrustedKeyring refuses the load and returns an empty keyring
+	// (never on the wire). The ROS node does not exit: like ERR_ROOT_PUBKEY it keeps
+	// running closed, refusing every token, until restarted with a valid file.
+	// A local load fault like ERR_BUNDLE_PARSE; the 0x7X
+	// nibble is exhausted, so it takes the next free local value. The file is
+	// unsigned, so a bad record is not proof of tampering (ANOMALY).
+	{Code: "ERR_DUAL_CONFIG", Value: 0x8E, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+	{Code: "ERR_BUNDLE_PQ_SIG", Value: 0x8F, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevSuspectedTamper, FloorMS: 5000},
+	{Code: "ERR_BUNDLE_PQ_ROOT", Value: 0x90, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+	{Code: "ERR_BUNDLE_POLICY_GENERATION", Value: 0x91, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
 
 	// 0x99 tampering (frozen wire value)
 	{Code: "ERR_TAMPERED", Value: 0x99, Plane: PlaneBurst, Disposition: DispPermanent, Severity: SevSuspectedTamper},

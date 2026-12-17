@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "pail_gate/strict_verify.hpp"
+#include "pail_gate/wall_floor.hpp"
 
 namespace pail_pep_gate {
 
@@ -95,31 +96,18 @@ TrustApplyResult ApplyPlacedBundle(Keyring *current);
 //     bundle from before a revocation back;
 //   - an undeclared PAIL_KEYRING_MAX_LIFETIME_SEC is refused (ERR_BUNDLE_POLICY).
 // The dev profile keeps the first-load behaviour and the 86400 s default.
+bool DualBundleEnabled();
+
 Keyring LoadTrustedKeyring(const std::string &legacy_path,
                            std::string *mode,
                            std::string *reason);
 
-// DC-10 / C3-C7 : cross-restart wall-clock rewind floor.
-// The monotonic baseline dies with the process, so a reboot with a rewound
-// clock would start a fresh baseline and never notice. The last known wall
-// time is persisted in the SAME state file as the bundle version floor —
-// a second state file would repeat the F-KEY-07 permission work per file.
-// The floor rides the bundle trust path's lifecycle (bundle mode only):
-// unsigned-dev has no version floor either.
-
-// Resolves the state-file path exactly as LoadTrustedKeyring does
-// (PAIL_KEYRING_STATE, else dir(PAIL_KEYRING_BUNDLE or dir(legacy)/
-// keyring_bundle.json)/keyring_bundle.state.json). Factored out so the node's
-// wall-floor check reads the same file the version floor writes.
-std::string KeyringStatePathFromEnv(const std::string &legacy_path);
-
-// 4-valued on purpose (H-B2): "no floor yet" and "could not read the floor"
-// must not collapse into one answer. A pre-DC10 state file carries only
-// last_version — that is NoFloor, not an error. Unreadable/garbled/negative
-// is StateError: a rewind cannot be ruled out, so the caller must refuse.
-enum class WallFloor { NoFloor, Ok, Rewind, StateError };
-
-WallFloor CheckWallFloor(const std::string &state_path, int64_t boot_wall_ms);
+// DC-10 / C3-C7 : the wall-clock rewind floor. Its read and judgment
+// (KeyringStatePathFromEnv, WallFloor, CheckWallFloor) are declared in
+// pail_gate/wall_floor.hpp, compiled from src/wall_floor.cpp. The early check a
+// main() makes before its ROS participant exists is repeated here for readers
+// of the trust path:
+bool WallFloorRewoundAtStart(const std::string &legacy_path, int64_t boot_wall_ms);
 
 // Merged write: preserves last_version (and any parseable floor already
 // present). Returns false on any read/parse/write failure — a floor that

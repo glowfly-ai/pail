@@ -40,6 +40,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -140,6 +141,86 @@ Signed mint(const Keys &k, int seq, double max_duration_sec) {
   crypto_sign_detached(sig, nullptr, reinterpret_cast<const unsigned char *>(s.bytes.data()), s.bytes.size(), k.isk);
   s.sig.assign(reinterpret_cast<const char *>(sig), sizeof sig);
   return s;
+}
+
+// The same token as schema v5 states it (GDA-OSC, 2026-12-09): it names its skill, `twist`, the slot `main`, and
+// its limits by name. Only a token that names a skill can have its step ended by the robot's report.
+Signed mint_v5(const Keys &k, int seq, double max_duration_sec) {
+  pail::v1::ActionToken t;
+  t.ParseFromString(mint(k, seq, max_duration_sec).bytes);
+  t.set_schema_version(5);
+  t.set_skill("twist");
+  t.set_slot("main");
+  auto add = [&](const char *name, double max) {
+    auto *g = t.mutable_constraints()->add_guardrails();
+    g->set_name(name);
+    g->set_max(max);
+  };
+  add("sls.linear_mps", t.constraints().max_linear_speed_mps());
+  add("sls.angular_rps", t.constraints().max_angular_speed_rps());
+  add("step.max_duration_s", max_duration_sec);
+  Signed s;
+  s.bytes = t.SerializeAsString();
+  unsigned char sig[crypto_sign_BYTES];
+  crypto_sign_detached(sig, nullptr, reinterpret_cast<const unsigned char *>(s.bytes.data()), s.bytes.size(), k.isk);
+  s.sig.assign(reinterpret_cast<const char *>(sig), sizeof sig);
+  return s;
+}
+
+// The shipped skill registry (config/skills.diff_drive_amr.yaml) without its comment lines, with one value
+// changed: the `twist` row ends by the robot's report instead of by duration. The gate image this battery runs in
+// does not carry the shipped file, so the text is held here. It is not written by hand:
+// tests/contract/test_g61_report_skills.py derives it from the shipped file (--write) and checks it on every run.
+// PAIL-GENERATED-BEGIN g61-report-skills
+const char kReportSkillsYaml[] = R"yaml(version: 1
+robot_class: diff_drive_amr
+skills:
+  - name: twist
+    classes: [MOVE]
+    evidence: {when: before, trust: identity_bearing}
+    envelope: [sls.linear_mps, sls.angular_rps, step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: robot_report}
+    safe_state: stop_zero_twist
+  - name: pick
+    classes: [MANIPULATE]
+    evidence: {when: before, trust: identity_bearing}
+    envelope: [step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: duration}
+    safe_state: stop_zero_twist
+  - name: place
+    classes: [MANIPULATE]
+    evidence: {when: before, trust: identity_bearing}
+    envelope: [step.max_duration_s]
+    feeds: [safety_feed]
+    complete: {signal: duration}
+    safe_state: stop_zero_twist
+)yaml";
+// PAIL-GENERATED-END g61-report-skills
+
+// Removes what WriteReportSkills made. True when both the file and the directory went.
+bool RemoveReportSkills(const std::string &dir) {
+  const bool file_gone = std::remove((dir + "/skills.diff_drive_amr.yaml").c_str()) == 0;
+  return rmdir(dir.c_str()) == 0 && file_gone;
+}
+
+// Writes that registry where a gate started with robot_class:=diff_drive_amr and skills_dir:=<the directory
+// returned> reads it, and reads it back. Returns "" when the directory could not be made or the file on disk is
+// not the text above.
+std::string WriteReportSkills() {
+  char tmpl[] = "/tmp/g61skills.XXXXXX";
+  const char *d = mkdtemp(tmpl);
+  if (!d) return "";
+  const std::string dir = d, path = dir + "/skills.diff_drive_amr.yaml";
+  write_file(path, kReportSkillsYaml);
+  std::ifstream back(path, std::ios::binary);
+  const std::string on_disk((std::istreambuf_iterator<char>(back)), std::istreambuf_iterator<char>());
+  if (on_disk != kReportSkillsYaml) {
+    RemoveReportSkills(dir);
+    return "";
+  }
+  return dir;
 }
 
 // A programmable token service. Answers in the order the test sets; records each lookup.
@@ -874,16 +955,60 @@ int CaseTa11Race(const char *argv0) {
 //   variant 3: a confirmation during an end-of-step lookup that comes back with the next token -> none; a
 //              confirmation after it -> none; the hook's write arriving late -> one more lookup at most.
 //   variant 4: a confirmation during an end-of-step lookup that is refused (no token in the answer) -> one more.
+//   variant 5 (GDA-OSC, 2026-12-09): the step ends the other way, by the robot's own report on
+//              /pail/step_complete, and the same holds: the gate waits, asks, and one confirmation during the
+//              end-of-step lookup gives one more lookup. The gate reads a registry whose `twist` row ends by
+//              robot_report (kReportSkillsYaml), the tokens are v5, and the step lasts 20 s: the step timer ends a
+//              step only at its deadline, whatever the registry says, and the case is over long before that. The
+//              step timer's body is run once before the report as the control.
 int CaseGdaConfirmUnit(const char *argv0, int variant) {
   setenv("PAIL_RPC_DEADLINE_MS", "200", 1);  // as in ta11race: the rule under test is not the deadline
   Rig r;
-  if (!r.Start(argv0, {"token_fetch_mode:=background", "token_verify_cache:=true", "permit_deadline_ms:=1000",
-                       "permit_recheck_ms:=2000"}, 0.2))
+  const bool by_report = variant == 5;
+  const double step_s = by_report ? 20.0 : 0.2;
+  std::vector<std::string> params = {"token_fetch_mode:=background", "token_verify_cache:=true", "permit_deadline_ms:=1000",
+                                     "permit_recheck_ms:=2000"};
+  std::string skills_dir;
+  if (by_report) {
+    skills_dir = WriteReportSkills();
+    if (skills_dir.empty()) return 2;
+    params.push_back("robot_class:=diff_drive_amr");
+    params.push_back("skills_dir:=" + skills_dir);
+  }
+  if (!r.Start(argv0, params, step_s)) {
+    if (by_report) RemoveReportSkills(skills_dir);
     return 2;
+  }
+  if (by_report) {
+    std::lock_guard<std::mutex> l(r.issuer.mu);  // before the first lookup
+    r.issuer.current = mint_v5(r.keys, 1, step_s);
+    r.issuer.next = mint_v5(r.keys, 2, step_s);
+  }
   rclcpp::executors::SingleThreadedExecutor ex;
+  const int64_t before_permit_ms = mono_ms();  // the step starts after this
   const bool held = HoldPermit(r, ex);
-  std::this_thread::sleep_for(std::chrono::milliseconds(260));
-  G61Probe::step_timer(*r.gate);  // the 0.2 s step ends: token 1 is consumed, a lookup is asked for
+  bool timer_left_step = false, ended_by_report = false, never_by_duration = false;
+  int64_t report_after_ms = 0;
+  if (!by_report) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(260));
+    G61Probe::step_timer(*r.gate);  // the 0.2 s step ends: token 1 is consumed, a lookup is asked for
+  } else {
+    // Control: the step timer's body, run before the step's deadline, does not end the step and asks for nothing.
+    G61Probe::step_timer(*r.gate);
+    timer_left_step = held && G61Probe::permit_active(*r.gate) && !G61Probe::fetch_requested(*r.gate) &&
+                      !G61Probe::awaiting_next(*r.gate);
+    auto done = std::make_shared<pail_msgs::msg::StepComplete>();
+    done->skill = "twist";
+    done->token_id = "tok-g61-1";
+    G61Probe::step_complete(*r.gate, done);  // the robot reports the step done: token 1 is consumed
+    report_after_ms = mono_ms() - before_permit_ms;
+    // The gate said which signal ended the step; the probe reads it (polled, the gate is off the executor).
+    const int64_t until = mono_ms() + 1000;
+    while (mono_ms() < until && !r.SawState("BLOCK", "ERR_TOKEN_CONSUMED", "complete:robot_report")) spin_ms(ex, 2);
+    ended_by_report = r.SawState("BLOCK", "ERR_TOKEN_CONSUMED", "complete:robot_report");
+    never_by_duration = !r.SawState("BLOCK", "ERR_TOKEN_CONSUMED", "complete:timeout") &&
+                        report_after_ms < static_cast<int64_t>(step_s * 1000);
+  }
   // From the step's end the gate waits for the next token (before the end-of-step lookup has run).
   const bool ready = held && !G61Probe::permit_active(*r.gate) && G61Probe::fetch_requested(*r.gate) &&
                      G61Probe::awaiting_next(*r.gate);
@@ -958,6 +1083,23 @@ int CaseGdaConfirmUnit(const char *argv0, int variant) {
     // PAIL-CASE: GdaLateHookWriteOneLookupAtMost
     ROW("GdaLateHookWriteOneLookupAtMost", late1 == 1 && !asked_late && late2 == 0,
         "lookups=" + std::to_string(late1) + " then asked=" + std::to_string(asked_late) + " lookups=" + std::to_string(late2));
+  } else if (variant == 5) {
+    // PAIL-CASE: GdaStepTimerDidNotEndStepBeforeReport
+    ROW("GdaStepTimerDidNotEndStepBeforeReport", timer_left_step && never_by_duration,
+        "after the step timer's body, before the report: permit kept, nothing asked=" + std::to_string(timer_left_step) +
+            "; the report came " + std::to_string(report_after_ms) + "ms after the permit, the step's deadline is at " +
+            std::to_string(static_cast<int>(step_s * 1000)) + "ms, no complete:timeout seen=" + std::to_string(never_by_duration));
+    // PAIL-CASE: GdaReportEndsStepGateWaitsAndAsks
+    ROW("GdaReportEndsStepGateWaitsAndAsks", ready && ended_by_report,
+        "ready=" + std::to_string(ready) + " (permit ended, lookup asked, waiting for the next token) gate said complete:robot_report=" +
+            std::to_string(ended_by_report));
+    // PAIL-CASE: GdaConfirmationAfterReportEndOneMore
+    ROW("GdaConfirmationAfterReportEndOneMore",
+        ready && ended_by_report && end_of_step == 1 && asked && more == 1 && !asked_again && then == 0, seen);
+    // The registry file the case wrote is removed; the shipped file was never opened by this battery.
+    const bool removed = RemoveReportSkills(skills_dir);
+    // PAIL-CASE: GdaReportSkillsFileRemoved
+    ROW("GdaReportSkillsFileRemoved", removed, "removed=" + std::to_string(removed) + " " + skills_dir);
   } else {
     // PAIL-CASE: GdaConfirmationDuringRefusedLookupOneMore
     ROW("GdaConfirmationDuringRefusedLookupOneMore", ready && end_of_step == 1 && asked && more == 1 && !asked_again && then == 0, seen);
@@ -1229,7 +1371,7 @@ int main(int argc, char **argv) {
   if (c.empty()) {
     // ctest entry: every case in its own process (the node reads its parameters from the process).
     const std::vector<std::string> cases = {"ta1", "ta8", "ta8consumed", "ta8notok", "ta8pc", "ta9_revoked", "ta9_notoken",
-                                            "ta9_error", "ta9_unreachable0", "ta10", "ta10pc", "ta11", "ta11race", "gda_confirm_unit1", "gda_confirm_unit2", "gda_confirm_unit3", "gda_confirm_unit4", "ta12", "ta16", "ta17", "gda1", "gda7"};
+                                            "ta9_error", "ta9_unreachable0", "ta10", "ta10pc", "ta11", "ta11race", "gda_confirm_unit1", "gda_confirm_unit2", "gda_confirm_unit3", "gda_confirm_unit4", "gda_confirm_unit5", "ta12", "ta16", "ta17", "gda1", "gda7"};
     int failed = 0;
     for (const auto &k : cases) {
       int fds[2];

@@ -34,8 +34,9 @@ func TestGCTR04_ReasonDictDumpFresh(t *testing.T) {
 	// 2026-09-14 SKL v2.1: 0x8A ERR_ENVELOPE_EXCEEDED 로 75.
 	// 2026-10-01 OI-01: 0x5A ERR_REPORT_GAP (LOCAL) → 76.
 	// 2026-10-18 P19-M1: 0x8B~0x8D ERR_BUNDLE_CLOCK/LIFETIME/POLICY (LOCAL) → 79.
-	if len(want) != 79 {
-		t.Fatalf("reason.All() %d항목 — 79여야 한다 (사전이 변했으면 덤프·리터럴 동시 갱신)", len(want))
+	// 2026-12-12 PQC D06: 0x45 ERR_DUAL_UNAVAILABLE (BURST) · 0x8E ERR_DUAL_CONFIG (LOCAL) → 81.
+	if len(want) != 85 {
+		t.Fatalf("reason.All() %d항목 — want 85 (사전이 변했으면 덤프·리터럴 동시 갱신)", len(want))
 	}
 
 	var got []string

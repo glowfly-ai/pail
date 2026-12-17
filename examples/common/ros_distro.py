@@ -9,11 +9,24 @@ simulator image must agree, and `select_gate` refuses a run where they do not.
 
 Base images are pinned by digest. The Humble reference is the multi-architecture index the gate has been built
 from since 0.2.0; the Jazzy reference is the linux/amd64 manifest of `ros:jazzy-ros-base` (Ubuntu 24.04).
+
+Lyrical (0.2.9) is built for linux/arm64 only, on Ubuntu 26.04 with the gRPC and the OpenSSL 3.5 of that Ubuntu; its
+reference is the linux/arm64 manifest of `ros:lyrical-ros-base`. A Lyrical gate verifies dual signatures (Ed25519 and
+ML-DSA-65), which is experimental. No simulator rig and no TurtleBot3 rig of this tree runs on Lyrical.
 """
 
 BASE_IMAGES = {
-    'humble': 'ros:humble-ros-base@sha256:d9f14e84747bea639a65e00cf871d2c68ae55385d2acf6239614de0cadb41dcc',
+    'humble': 'ros:humble-ros-base@sha256:3a72f759499e2d5e858df326c164a3c88b37760a41db03543b48fe2399cb9e87',
     'jazzy': 'ros:jazzy-ros-base@sha256:3f3a309d342b0f8a9212d195a416d5c50deb1716edc8bdfe5e134bcaa38d708c',
+    'lyrical': 'ros:lyrical-ros-base@sha256:89d43402cd463f9fcbcac38412e502dcd65a3e77d77c693cd52a9a9020c07c9d',
+}
+# the package build (release/deb_build.py) runs on each architecture natively: Jazzy needs its linux/arm64 manifest
+# beside the linux/amd64 one above (the Humble reference is an index of both). The gate images keep BASE_IMAGES.
+PACKAGE_BUILD_IMAGES = {
+    ('humble', 'arm64'): BASE_IMAGES['humble'],
+    ('humble', 'amd64'): BASE_IMAGES['humble'],
+    ('jazzy', 'amd64'): BASE_IMAGES['jazzy'],
+    ('jazzy', 'arm64'): 'ros:jazzy-ros-base@sha256:4e87b8d41933cc8a93ab3a4f5dced9b787d66121d1faebc01c0781974d86441f',
 }
 # the role table (which gate role carries which distribution, on which architectures) is target_platform.py's
 from target_platform import BASE_ROLES, GATE_ROLES, OPTIONAL_ROLES, image_roles, role_distro  # noqa: E402,F401
@@ -22,7 +35,7 @@ DEFAULT = 'humble'
 # the ROS 2 inside each Isaac Sim image this rig was run with (isaacsim.ros2.core/<distribution>)
 ISAAC_SIM = {'humble': ('6.0.0', '6.0.1'), 'jazzy': ('6.2.0',)}
 # first libbrotli1 with the fix of Ubuntu security notice USN-8956-1, by the Ubuntu a gate image is built on
-BROTLI_FLOOR = {'jammy': '1.0.9-2ubuntu0.1', 'noble': '1.1.0-2ubuntu0.1'}
+BROTLI_FLOOR = {'jammy': '1.0.9-2ubuntu0.1', 'noble': '1.1.0-2ubuntu0.1', 'resolute': '1.2.0-3ubuntu0.1'}
 
 
 def check(name):

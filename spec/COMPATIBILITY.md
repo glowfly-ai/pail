@@ -64,6 +64,24 @@ Changed external contracts in this line (additive, declared in `spec/vectors/con
 - Reason registry: `ERR_BUNDLE_CLOCK`, `ERR_BUNDLE_LIFETIME` and `ERR_BUNDLE_POLICY` (start-up
   refusals of the keyring-bundle loader, local plane, never on the wire) are registered with
   values 0x8B–0x8D; before this release the gate issued them without an entry.
+- Reason registry: `ERR_DUAL_UNAVAILABLE` (0x45, burst plane; a gate built without dual-signature
+  support that is configured to require dual signatures refuses every token) and `ERR_DUAL_CONFIG`
+  (0x8E, local plane; the dual-signature trust file is empty, missing or malformed, keyring load
+  refused, never on the wire) are registered. A gate whose load was refused keeps running and
+  refuses every token until it is restarted with a valid file.
+- Reason registry: `ERR_TRUST_UNAVAILABLE` (0x46, burst plane; the gate holds no trusted key
+  because its key list was refused at load, so it reports this instead of an unknown key id),
+  and three refusals of the loader of a key bundle with two root signatures, local plane, never
+  on the wire: `ERR_BUNDLE_PQ_SIG` (0x8F, the ML-DSA-65 root signature did not verify),
+  `ERR_BUNDLE_PQ_ROOT` (0x90, the ML-DSA-65 root public key could not be read) and
+  `ERR_BUNDLE_POLICY_GENERATION` (0x91, the policy generation is missing or invalid). Entries
+  are added only; no earlier value changes.
+- Signatures a gate checks, by the Ubuntu it is built on (the dual signature is experimental): a gate
+  built on Ubuntu 22.04 or 24.04 checks Ed25519 only and refuses a key bundle with two root
+  signatures; a gate built on Ubuntu 26.04 checks both signatures when the bundle carries dual-signature
+  keys, takes an Ed25519 key bundle in the development profile, and in a production profile starts only
+  with a key bundle with two root signatures and the ML-DSA-65 root key. The boundary and the limits are in
+  [docs/PQC_EXPERIMENTAL.md](../docs/PQC_EXPERIMENTAL.md).
 
 ## Stateful issuer entry point
 

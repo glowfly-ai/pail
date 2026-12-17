@@ -1,18 +1,28 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>pail_pep_gate</name>
-  <version>0.1.0</version>
+  <version>0.2.10</version>
   <description>PAIL PEP gate node for Twist gating</description>
-  <maintainer email="dev@glowfly.example">Glowfly</maintainer>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <build_depend>pkg-config</build_depend>
-  <depend>libsodium-dev</depend>
+  <build_depend>protobuf-compiler-grpc</build_depend>
+  <build_depend>pail_gate</build_depend>
+  <build_depend>libsodium-dev</build_depend>
+  <build_depend>yaml-cpp</build_depend>
+  <build_depend>protobuf-dev</build_depend>
+  <build_depend>libgrpc</build_depend>
+  <!-- the dual-signature library of ROS 2 Lyrical links the system OpenSSL; this build looks it up too -->
+  <build_depend condition="$ROS_DISTRO == lyrical">libssl-dev</build_depend>
 
   <depend>rclcpp</depend>
   <depend>geometry_msgs</depend>
   <depend>pail_msgs</depend>
   <depend>pail_deploy_guard</depend>
 
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
 </package>

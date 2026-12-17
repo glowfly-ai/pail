@@ -172,6 +172,46 @@ public:
     // The reuse of a signature check follows the resolved mode unless it is set.
     const bool on_when_background = background_;
     token_verify_cache_ = declare_parameter<bool>("token_verify_cache", on_when_background);
+    // Reject invalid timing before starting ROS callbacks and worker services.
+    // M4 (LLD-v2 §2.2): permit heartbeat. Absence of /pail/permit IS the stop
+    // signal — the motion bridge holds when the deadline is missed.
+    permit_rate_hz_ = declare_parameter<int>("permit_rate_hz", 20);
+    permit_recheck_ms_ = declare_parameter<int>("permit_recheck_ms", 100);
+    permit_deadline_ms_ = declare_parameter<int>("permit_deadline_ms", 100);
+
+
+    // D §7.9: 범위 밖 값은 고치지 않고 기동을 거부한다 (C 의 EnvIntStrict 규율
+    // 공유 — std::max(1, …) 클램프는 아무도 설정하지 않은 값으로 게이트를
+    // 돌린다). 상한은 발명이 아니라 실측 유도값이다: 모션 브리지의 침묵 창이
+    // 2×permit_deadline_ms 이므로 recheck 주기가 그보다 길면 재확인이 오기
+    // 전에 브리지가 먼저 HOLD 로 떨어진다 — 그 설정은 동작이 아니라 오타다.
+    if (permit_recheck_ms_ < 1 || permit_recheck_ms_ > 2 * permit_deadline_ms_) {
+      RCLCPP_FATAL(get_logger(),
+                   "permit_recheck_ms=%d out of range [1, 2 x permit_deadline_ms = %d] — refusing to start",
+                   permit_recheck_ms_, 2 * permit_deadline_ms_);
+      std::exit(pail_deploy_guard::kExitConfig);
+    }
+    // G61: how old a kept lookup may be and still judge a command. The cap is one recheck period plus one
+    // lookup deadline (PAIL_RPC_DEADLINE_MS, parsed as the token provider parses it): an answer older than
+    // that has missed a lookup the timer should have made.
+    {
+      const int64_t permit_recheck_ms_plus_rpc_deadline = static_cast<int64_t>(permit_recheck_ms_) +
+                              pail_pep_gate::EnvIntStrict("PAIL_RPC_DEADLINE_MS", 50, 5, 200);
+      token_view_max_age_ms_ = declare_parameter<int64_t>("token_view_max_age_ms", permit_recheck_ms_plus_rpc_deadline);
+      if (token_view_max_age_ms_ < 1 || token_view_max_age_ms_ > permit_recheck_ms_plus_rpc_deadline) {
+        std::fprintf(stderr, "PAIL PREFLIGHT FAIL: TOKEN_FETCH_MAX_AGE token_view_max_age_ms=%lld out of range [1, "
+                             "permit_recheck_ms + PAIL_RPC_DEADLINE_MS = %lld]\n",
+                     static_cast<long long>(token_view_max_age_ms_), static_cast<long long>(permit_recheck_ms_plus_rpc_deadline));
+        std::fflush(stderr);
+        std::exit(pail_deploy_guard::kExitConfig);
+      }
+      RCLCPP_INFO(get_logger(),
+                  "PAIL_GATE_TOKEN_FETCH mode=%s verify_cache=%s max_age_ms=%lld recheck_ms=%d requested=%s",
+                  token_fetch_mode_.c_str(), token_verify_cache_ ? "true" : "false",
+                  static_cast<long long>(token_view_max_age_ms_), permit_recheck_ms_,
+                  token_fetch_mode_requested_.c_str());
+    }
+
     locking_ = background_;
     if (background_) {
       cb_group_main_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -265,9 +305,25 @@ public:
       keyring_ = pail_pep_gate::LoadTrustedKeyring(
           "/etc/pail/keys/keyring.json", &kr_mode, &kr_reason);
       keyring_mode_ = kr_mode;
+      const char *profile = std::getenv("PAIL_PROFILE");
+      if (!profile || std::string(profile) != "dev") {
+        const char *pq_root = std::getenv("PAIL_ROOT_PQ_PUBKEY_FILE");
+        if (kr_reason != "ERR_DUAL_CONFIG" &&
+            pail_pep_gate::DualBundleEnabled() &&
+            (!pq_root || !*pq_root || kr_mode != "bundle" || keyring_.bundle_schema == 1 ||
+             kr_reason == "ERR_BUNDLE_PQ_ROOT" || kr_reason == "ERR_BUNDLE_POLICY_GENERATION")) {
+          std::fprintf(stderr, "PAIL PREFLIGHT FAIL: S21 %s (dual trust requires schema 2 and a PQ root)\n",
+                       kr_reason.c_str());
+          throw pail_deploy_guard::ConfigRefused("S21: dual trust configuration refused");
+        }
+      }
       if (kr_reason == "ERR_BUNDLE_LIFETIME" || kr_reason == "ERR_BUNDLE_POLICY" || kr_reason == "ERR_BUNDLE_CLOCK") {
         std::fprintf(stderr, "PAIL PREFLIGHT FAIL: S20 %s PAIL_KEYRING_MAX_LIFETIME_SEC (remaining validity at load)\n", kr_reason.c_str());
         throw pail_deploy_guard::ConfigRefused("S20: keyring remaining-validity policy refused");
+      }
+      if ((!profile || std::string(profile) != "dev") && !kr_reason.empty() && kr_reason != "ERR_KEYRING_EMPTY") {
+        std::fprintf(stderr, "PAIL PREFLIGHT FAIL: S20 %s\n", kr_reason.c_str());
+        throw pail_deploy_guard::ConfigRefused("S20: keyring load refused");
       }
       if (!kr_reason.empty()) {
         RCLCPP_WARN(get_logger(), "keyring load (mode=%s): %s — no trust anchor, all tokens will be rejected",
@@ -433,45 +489,6 @@ public:
     // M3: report step completion (which consumes the token) once the step
     // deadline passes, even if the cmd_vel stream has already stopped.
     step_timer_ = create_wall_timer(50ms, std::bind(&PepGateNode::on_step_timer, this), cb_group_main_);
-
-    // M4 (LLD-v2 §2.2): permit heartbeat. Absence of /pail/permit IS the stop
-    // signal — the motion bridge holds when the deadline is missed.
-    permit_rate_hz_ = declare_parameter<int>("permit_rate_hz", 20);
-    permit_recheck_ms_ = declare_parameter<int>("permit_recheck_ms", 100);
-    permit_deadline_ms_ = declare_parameter<int>("permit_deadline_ms", 100);
-
-
-    // D §7.9: 범위 밖 값은 고치지 않고 기동을 거부한다 (C 의 EnvIntStrict 규율
-    // 공유 — std::max(1, …) 클램프는 아무도 설정하지 않은 값으로 게이트를
-    // 돌린다). 상한은 발명이 아니라 실측 유도값이다: 모션 브리지의 침묵 창이
-    // 2×permit_deadline_ms 이므로 recheck 주기가 그보다 길면 재확인이 오기
-    // 전에 브리지가 먼저 HOLD 로 떨어진다 — 그 설정은 동작이 아니라 오타다.
-    if (permit_recheck_ms_ < 1 || permit_recheck_ms_ > 2 * permit_deadline_ms_) {
-      RCLCPP_FATAL(get_logger(),
-                   "permit_recheck_ms=%d out of range [1, 2 x permit_deadline_ms = %d] — refusing to start",
-                   permit_recheck_ms_, 2 * permit_deadline_ms_);
-      std::exit(pail_deploy_guard::kExitConfig);
-    }
-    // G61: how old a kept lookup may be and still judge a command. The cap is one recheck period plus one
-    // lookup deadline (PAIL_RPC_DEADLINE_MS, parsed as the token provider parses it): an answer older than
-    // that has missed a lookup the timer should have made.
-    {
-      const int64_t permit_recheck_ms_plus_rpc_deadline = static_cast<int64_t>(permit_recheck_ms_) +
-                              pail_pep_gate::EnvIntStrict("PAIL_RPC_DEADLINE_MS", 50, 5, 200);
-      token_view_max_age_ms_ = declare_parameter<int64_t>("token_view_max_age_ms", permit_recheck_ms_plus_rpc_deadline);
-      if (token_view_max_age_ms_ < 1 || token_view_max_age_ms_ > permit_recheck_ms_plus_rpc_deadline) {
-        std::fprintf(stderr, "PAIL PREFLIGHT FAIL: TOKEN_FETCH_MAX_AGE token_view_max_age_ms=%lld out of range [1, "
-                             "permit_recheck_ms + PAIL_RPC_DEADLINE_MS = %lld]\n",
-                     static_cast<long long>(token_view_max_age_ms_), static_cast<long long>(permit_recheck_ms_plus_rpc_deadline));
-        std::fflush(stderr);
-        std::exit(pail_deploy_guard::kExitConfig);
-      }
-      RCLCPP_INFO(get_logger(),
-                  "PAIL_GATE_TOKEN_FETCH mode=%s verify_cache=%s max_age_ms=%lld recheck_ms=%d requested=%s",
-                  token_fetch_mode_.c_str(), token_verify_cache_ ? "true" : "false",
-                  static_cast<long long>(token_view_max_age_ms_), permit_recheck_ms_,
-                  token_fetch_mode_requested_.c_str());
-    }
 
     // Expire queued velocity samples before the bridge can re-stamp an old
     // command after authority resumes. Reliable vendor-compatible transport.
@@ -2521,11 +2538,38 @@ private:
 
 // TB-7: the wiring tests compile this translation unit with their own main().
 #ifndef PAIL_PEP_GATE_UNDER_TEST
+#include <pthread.h>
+#include <signal.h>
+#include <system_error>
+
 int main(int argc, char **argv) {
   g_deploy_input = pail_deploy_guard::ResolveDeployGuard("pep_gate", argc, argv);
   // SD3 (§3): the shell preflight is skipped whenever the entrypoint is replaced,
   // so S0~S3 are decided here, before any ROS participant is created.
   pail_deploy_guard::EnforceDeployGuard("pep_gate", argc, argv);
+#if PAIL_ENABLE_GRPC == 1
+  // The wall-clock floor, judged before the participant exists: with SROS2 on, a
+  // clock behind the security certificates aborts inside the middleware while the
+  // node is being built, before the constructor's own floor check could refuse.
+  if (pail_pep_gate::WallFloorRewoundAtStart("/etc/pail/keys/keyring.json",
+                                             pail_pep_gate::WallNowMs())) {
+    std::fprintf(stderr,
+                 "PAIL PREFLIGHT FAIL: ERR_CLOCK_DRIFT boot wall clock is behind the "
+                 "persisted floor (%s) — refusing to start on a rewound clock\n",
+                 pail_pep_gate::KeyringStatePathFromEnv("/etc/pail/keys/keyring.json").c_str());
+    std::fflush(stderr);
+    return pail_deploy_guard::kExitConfig;
+  }
+#endif
+  // ROS and DDS threads inherit this mask. Keep process-directed stop signals
+  // pending until no constructor can race rclcpp's asynchronous shutdown.
+  sigset_t stop, original;
+  sigemptyset(&stop);
+  sigaddset(&stop, SIGINT);
+  sigaddset(&stop, SIGTERM);
+  if (int err = pthread_sigmask(SIG_BLOCK, &stop, &original)) {
+    throw std::system_error(err, std::generic_category(), "defer startup signals");
+  }
   rclcpp::init(argc, argv);
   // A configuration refusal raised while the node is being built (e.g. the robotops
   // status endpoint, RO_STATUS) must leave through here as exit 78, not through
@@ -2533,13 +2577,21 @@ int main(int argc, char **argv) {
   // during rclcpp teardown on the TB3 rig (2026-09-23).
   try {
     auto node = std::make_shared<PepGateNode>();
+    auto run = [&](rclcpp::Executor &ex) {
+      ex.add_node(node);
+      // Restore delivery on main. Pending signals go to the normal ROS handlers.
+      if (int err = pthread_sigmask(SIG_SETMASK, &original, nullptr)) {
+        throw std::system_error(err, std::generic_category(), "restore startup signals");
+      }
+      ex.spin();
+    };
     if (node->fetch_mode_background()) {
       // G61: two threads — the callbacks of group G (in order, as before) and the lookup timer of group F.
       rclcpp::executors::MultiThreadedExecutor ex(rclcpp::ExecutorOptions(), 2);
-      ex.add_node(node);
-      ex.spin();
+      run(ex);
     } else {
-      rclcpp::spin(node);
+      rclcpp::executors::SingleThreadedExecutor ex;
+      run(ex);
     }
   } catch (const pail_deploy_guard::ConfigRefused &e) {
     std::fprintf(stderr, "PAIL STARTUP REFUSED: %s [component=pep_gate]\n", e.what());

@@ -75,7 +75,9 @@ type Config struct {
 	// Signer signs CHECKPOINT head hashes (LLD-v2 §5.3). Required:
 	// an unsigned blackbox cannot be attested, so fail closed at open.
 	// A signing failure (e.g. remote KMS down) fails the append (issuer-first).
-	Signer signer.Signer
+	Signer       signer.Signer
+	PQSigner     signer.MessageSigner
+	PQGeneration uint64
 	// OnCheckpoint, if set, fires after a CHECKPOINT record is appended
 	// (burst v2 trigger, LLD-v2 §6). Called with the writer lock held —
 	// must not call back into the Writer.
@@ -178,6 +180,9 @@ func segmentName(seq uint64) string { return fmt.Sprintf("pail_blackbox.%08d.seg
 // OpenDir opens the blackbox directory and starts a new segment.
 func OpenDir(dir string, cfg Config) (*Writer, error) {
 	cfg.applyDefaults()
+	if cfg.PQSigner != nil && (cfg.PQGeneration == 0 || len(cfg.PQSigner.KeyID()) == 0 || len(cfg.PQSigner.KeyID()) > 255) {
+		return nil, errors.New("blackbox: invalid record key metadata")
+	}
 	if cfg.Signer == nil {
 		return nil, errors.New("blackbox: checkpoint signer required (fail-closed)")
 	}
@@ -417,6 +422,9 @@ func (w *Writer) startSegment(prevTail [32]byte) error {
 	}
 	now := time.Now()
 	hdr := buildHeader(seq, prevTail, uint64(now.UnixMilli()))
+	if w.cfg.PQSigner != nil {
+		binary.LittleEndian.PutUint32(hdr[4:8], 3)
+	}
 	if _, err := f.Write(hdr); err != nil {
 		// [F-DUR-7] 실패한 생성이 남긴 파일을 지운다. O_EXCL 로 이미 만들어졌기
 		// 때문에, 지우지 않으면 미완 헤더(흔히 0바이트)가 디렉터리에 남는다.
@@ -646,8 +654,27 @@ func (w *Writer) writeCheckpoint() error {
 		return fmt.Errorf("blackbox: checkpoint sig size %d, want %d", len(sig), ed25519.SignatureSize)
 	}
 	payload := CheckpointV2Payload(head[:], count, w.segSeq, sig)
-	if err := w.appendRecord(RecordCheckpointV2, uint64(time.Now().UnixMilli()), payload); err != nil {
+	// Prepare both signatures before committing either record.
+	var proof []byte
+	if q := w.cfg.PQSigner; q != nil {
+		id := q.KeyID()
+		sig, err := q.Sign(append([]byte("pail-dual-checkpoint:v1:"), payload...))
+		if err != nil || len(sig) != 3309 || len(id) == 0 || len(id) > 255 {
+			return errors.New("blackbox: PQ checkpoint signing failed")
+		}
+		proof = binary.BigEndian.AppendUint64(payload[:len(payload):len(payload)], w.cfg.PQGeneration)
+		proof = append(proof, byte(len(id)))
+		proof = append(proof, id...)
+		proof = append(proof, sig...)
+	}
+	now := uint64(time.Now().UnixMilli())
+	if err := w.appendRecord(RecordCheckpointV2, now, payload); err != nil {
 		return err
+	}
+	if proof != nil {
+		if err := w.appendRecord(RecordCheckpointPQ, now, proof); err != nil {
+			return err
+		}
 	}
 	w.sinceCkptRecords = 0
 	w.lastCkpt = time.Now()

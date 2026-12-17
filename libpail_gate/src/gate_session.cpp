@@ -93,9 +93,12 @@ TrustApplyResult GateSession::PollTrust() {
   trust_seen_ino_ = static_cast<uint64_t>(st.st_ino);
   trust_seen_size_ = static_cast<int64_t>(st.st_size);
   trust_seen_mtime_ns_ = mtime_ns;
+  const auto previous_policy = keyring_.policy_generation;
   TrustApplyResult r = ApplyPlacedBundle(&keyring_);
   if (r.outcome == TrustApply::Applied) {
     // G61: every answer kept under the previous keyring is void (a key may have been revoked).
+    // A retained key ID must not carry a grace grant across a signed policy transition.
+    if (previous_policy != keyring_.policy_generation && !keyring_.source.ag1_path.empty()) PermitStop();
     ++verify_stats_.keyring_gen;
     verify_cache_.valid = false;
   }
@@ -458,8 +461,11 @@ SessionOutcome GateSession::Apply(const GateDecision &d, const GateInputs &in, c
   // publish_gate's invariant (M4): any non-PERMIT decision stops the heartbeat.
   if (!d.state.empty() && d.state != "PERMIT") PermitStop();
 
-  o.report_chain_id = id_chain;
-  o.report_token_id = id_token;
+  // Grace forwards under the decision's active hold, not the unanswered lookup.
+  // A normal grant enters a permit of its own, even if another was held.
+  const bool grace_grant = d.state == "PERMIT" && !d.enter_permit && in.hold.active;
+  o.report_chain_id = grace_grant ? in.hold.chain_id : id_chain;
+  o.report_token_id = grace_grant ? in.hold.token_id : id_token;
   if (ends_hold && !was_held) {
     // The permit was ended by the other path first, and that path's report is the record. A recheck
     // has nothing left to report; a command's refusal is reported as an ordinary one, unmarked.

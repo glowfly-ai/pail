@@ -148,7 +148,8 @@ int main() {
     h.on_confirmed = [&](const StopReport &, int attempts) { confirmed_attempts = attempts; };
     StopReportWorker w(p, h, 64, ms(5), ms(20));
     w.Enqueue(Stop("a", 1700000000456));
-    const bool done = wait_until([&] { return w.confirmed() == 1; }, 2000);
+    // The worker counts the confirmation before it calls on_confirmed: wait for the hook's value too, then judge it.
+    const bool done = wait_until([&] { return w.confirmed() == 1 && confirmed_attempts.load() != 0; }, 2000);
     bool same = p.calls.size() == 4;
     for (const auto &c : p.calls) same = same && !c.id.empty() && c.id == p.calls[0].id && c.decided == 1700000000456 && c.chain == "a" && c.detail == "stop:issuer_answered_no_token";
     Row("stop_worker_resends_same_identity_until_confirmed", done && same && confirmed_attempts == 4 && w.pending() == 0 && p.other_calls == 0,
@@ -266,7 +267,8 @@ int main() {
     h.on_confirmed = [&](const StopReport &, int attempts) { confirmed_attempts = attempts; };
     StopReportWorker w(p, h, 64, ms(5), ms(20));
     w.Enqueue(Stop("a"));
-    const bool done = wait_until([&] { return w.confirmed() == 1; }, 2000);
+    // As above: the count is raised before the hook runs.
+    const bool done = wait_until([&] { return w.confirmed() == 1 && confirmed_attempts.load() != 0; }, 2000);
     Row("stop_worker_survives_a_throwing_provider", done && confirmed_attempts == 3 && p.n_calls() == 3, "confirmed_after=" + std::to_string(confirmed_attempts.load()));
     w.Stop();
   }

@@ -85,7 +85,7 @@ func (v *StreamVerifier) Feed(data []byte) error {
 		if string(hdr[0:4]) != segMagic {
 			return fmt.Errorf("stream verifier: bad segment magic %q", hdr[0:4])
 		}
-		if ver := binary.LittleEndian.Uint32(hdr[4:8]); ver != segVersion {
+		if ver := binary.LittleEndian.Uint32(hdr[4:8]); ver != segVersion && ver != 3 {
 			return fmt.Errorf("stream verifier: unsupported segment version=%d", ver)
 		}
 		if got := binary.LittleEndian.Uint64(hdr[8:16]); got != v.segSeq {

@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **Release purpose and limits.** PAIL 0.2.8 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
+> **Release purpose and limits.** PAIL 0.2.10 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
 
 **An LLM planner hallucinates `forward 30 m`. A node nobody registered starts
 publishing to `/cmd_vel`. With PAIL in front of the base, neither command reaches
@@ -41,7 +41,7 @@ Three commands on a laptop with Docker. The issuer, the gate and the motion brid
 are the real components; only the TurtleBot3 base, its tag reader and its safety
 feed are simulated. No ROS on the host, no account, no hardware. Download the
 evaluation bundle for your architecture from the
-[0.2.8 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.8) and run
+[0.2.10 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.10) and run
 these from its directory:
 
 ```sh
@@ -196,7 +196,7 @@ and bridge, SROS2 `Enforce` on, one session per board, steady state after the fi
 permitted command. They were measured with one permit lookup per command, the
 only mode then, and have not been re-measured since the gate changed (the session fatal latch,
 the fatal-report worker thread, the latch fallback that followed, and in 0.2.8 the default that
-takes the permit lookup off the command path). `CHANGELOG.md` gives a 2026-12-08 measurement of
+takes the permit lookup off the command path). The `CHANGELOG.md` of the 0.2.8 release gives a 2026-12-08 measurement of
 both lookup modes on a measurement build, not on the shipped images. They are the time for the velocity command **topic** to reach the driver
 node. They do not include, and PAIL does not touch, the driver, firmware or motor
 control loop below it (on a TurtleBot3 the OpenCR 20 ms motor loop; under
@@ -304,6 +304,14 @@ bundle, and viam-server is not included.
 - **Jetson (arm64 bundle):** [examples/nvidia/README.md](examples/nvidia/README.md)
   carries the native CPU profiles and the fault suite measured on an Orin Nano Super.
   GPU workloads and Isaac ROS are outside the measured scope.
+- **ROS 2 packages from source:** [docs/BUILD_FROM_SOURCE.md](docs/BUILD_FROM_SOURCE.md)
+  builds the gate and the motion bridge in your own colcon workspace with `rosdep` and
+  `colcon`. Binaries built that way are outside what a release signs and verifies.
+- **Debian packages on a robot (preview):** [INSTALL_APT.md](docs/INSTALL_APT.md) installs the gate, the
+  motion bridge and the robot agent as systemd services from the offline package bundle of a release.
+- **Dual signature (experimental):** [docs/PQC_EXPERIMENTAL.md](docs/PQC_EXPERIMENTAL.md) says what a gate built
+  on Ubuntu 26.04 checks when a permit is signed with Ed25519 and with ML-DSA-65, what is missing for production
+  use, and how to try it on one computer.
 
 ### Build a second implementation
 
@@ -378,12 +386,12 @@ cd cmd/pail-verify && go test ./...          # 81 conformance vectors + the nega
 go build -o pail-verify . && ./pail-verify   # usage
 ```
 
-Native verifier builds require Go 1.27.4 or newer. Alternatively, after obtaining a
-`golang:1.27.4` image, use Docker without network access for the verifier itself:
+Native verifier builds require Go 1.27.5 or newer. Alternatively, after obtaining a
+`golang:1.27.5` image, use Docker without network access for the verifier itself:
 
 ```sh
 docker run --rm --network none -v "$PWD":/src:ro -w /src/cmd/pail-verify \
-  -e GOCACHE=/tmp/gc -e GOPATH=/tmp/gp golang:1.27.4 go test ./...
+  -e GOCACHE=/tmp/gc -e GOPATH=/tmp/gp golang:1.27.5 go test ./...
 ```
 
 The second tool, [`cmd/pail-recompute/`](cmd/pail-recompute/), answers a

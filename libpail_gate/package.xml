@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pail_gate</name>
+  <version>0.2.10</version>
+  <description>PAIL decision library: verifies a signed motion token and decides whether a command may pass. No ROS in it.</description>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>cmake</buildtool_depend>
+  <build_depend>pkg-config</build_depend>
+
+  <build_depend>pail_proto</build_depend>
+  <build_export_depend>pail_proto</build_export_depend>
+  <build_depend>protobuf-dev</build_depend>
+  <build_export_depend>protobuf-dev</build_export_depend>
+  <build_depend>libsodium-dev</build_depend>
+  <build_export_depend>libsodium-dev</build_export_depend>
+  <build_depend>yaml-cpp</build_depend>
+  <build_export_depend>yaml-cpp</build_export_depend>
+  <!-- dh_shlibdeps tracks libssl3t64, which has no rosdep key. -->
+  <build_depend condition="$ROS_DISTRO == lyrical">libssl-dev</build_depend>
+  <build_export_depend condition="$ROS_DISTRO == lyrical">libssl-dev</build_export_depend>
+
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

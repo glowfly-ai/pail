@@ -16,7 +16,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -141,7 +140,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("unlock canon: %v", err)
 		}
-		sig := ed25519.Sign(kp.Private, c)
+		seed, dual := os.LookupEnv("PAIL_OPERATOR_PQ_SEED")
+		sig, err := operator.SignConfigured(kp.Private, c, seed, dual)
+		if err != nil {
+			log.Fatalf("operator signature: %v", err)
+		}
 		resp, err := oc.Unlock(ctx, &operatorpb.UnlockRequest{
 			RobotId:       *robot,
 			UnixMs:        unixMs,
@@ -158,7 +161,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("revoke canon: %v", err)
 		}
-		sig := ed25519.Sign(kp.Private, c)
+		seed, dual := os.LookupEnv("PAIL_OPERATOR_PQ_SEED")
+		sig, err := operator.SignConfigured(kp.Private, c, seed, dual)
+		if err != nil {
+			log.Fatalf("operator signature: %v", err)
+		}
 		resp, err := oc.RevokeIssuerKey(ctx, &operatorpb.RevokeKeyRequest{
 			IssuerKeyId:   *issuerKeyID,
 			UnixMs:        unixMs,

@@ -1,0 +1,107 @@
+# Trial of the experimental dual signature (Ed25519 + ML-DSA-65). Development reference only.
+# No network of the host, no published port, no added privilege, no hardware device: nothing here can move a robot.
+# run.py writes the keys and the configuration of one run under ${PAIL_PQC_STATE} and removes them afterwards.
+x-ros: &ros
+  ROS_DOMAIN_ID: "0"
+  ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+  ROS_SECURITY_ENABLE: "true"
+  ROS_SECURITY_STRATEGY: Enforce
+  ROS_SECURITY_KEYSTORE: /etc/pail/sros2_keystore
+# Nothing is downloaded: `pull_policy: never` stops the run when an image is not loaded.
+services:
+  netspace:
+    cpus: 0.05
+    mem_limit: 64m
+    memswap_limit: 64m
+    pids_limit: 256
+    image: ${PAIL_PQC_ISSUER_IMAGE:?run.py sets the evaluation Issuer image of the bundle}
+    command: [/usr/local/bin/pail_split, hold]   # owns the network namespace; the Issuer image has no sleep
+    user: ${PAIL_PQC_USER:?run.py sets the user of this run, who owns its keys}
+    ipc: shareable
+    cap_drop: [ALL]
+    pull_policy: never
+  issuer:
+    command: [/usr/local/bin/pail_split]
+    user: ${PAIL_PQC_USER:?run.py sets the user of this run, who owns its keys}
+    cpus: 0.6
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    image: ${PAIL_PQC_ISSUER_IMAGE:?run.py sets the evaluation Issuer image of the bundle}
+    network_mode: service:netspace
+    cap_drop: [ALL]
+    pull_policy: never
+    volumes:
+      - ${PAIL_PQC_STATE}/config:/etc/pail:ro
+      - ${PAIL_PQC_STATE}/issuer-keys:/var/lib/pail_issuer_keys:ro
+      - ${PAIL_PQC_STATE}/blackbox:/var/log/pail_blackbox
+      - ${PAIL_PQC_STATE}/keyring-state-issuer:/var/lib/pail_keyring
+      - ${PAIL_PQC_STATE}/agent-state:/var/lib/pail_robot_agent
+    environment:
+      PAIL_REPORT_QUEUE_DIR: /var/lib/pail_robot_agent/report_queue
+      # The development profile is the only one in which the Issuer signs with keys kept in local files.
+      PAIL_PROFILE: dev
+      PAIL_ROBOT_ID: robot-01
+      PAIL_ISSUER_KEY_ID: dev-key-1
+      # The second signature of a permit: the ML-DSA-65 key of this run.
+      PAIL_ISSUER_PQ_SIGNER: file:/var/lib/pail_issuer_keys/issuer-pq.json.pq
+      PAIL_GRPC_TLS: "on"
+      PAIL_GRPC_CLIENT_CERT: /etc/pail/grpc_certs/robot-01/client.crt
+      PAIL_GRPC_CLIENT_KEY: /etc/pail/grpc_certs/robot-01/client.key
+      PAIL_KEYRING_MODE: bundle
+      PAIL_KEYRING_BUNDLE: /etc/pail/keys/keyring_bundle.json
+      PAIL_KEYRING_BUNDLE_V2: /etc/pail/keys/keyring_bundle.json.v2
+      PAIL_ROOT_PUBKEY_FILE: /etc/pail/keys/root_pub.b64
+      PAIL_ROOT_PQ_PUBKEY_FILE: /etc/pail/keys/root_pq_pub.b64
+      PAIL_KEYRING_STATE: /var/lib/pail_keyring/state.json
+      PAIL_KEYRING_MAX_LIFETIME_SEC: "86400"
+      PAIL_KEYRING_POLL_SEC: "0"
+      PAIL_SITE_MODEL: /etc/pail/site_model.yaml
+      PAIL_REQUESTERS: /etc/pail/requesters.yaml
+  robot:
+    cpus: 1.35
+    mem_limit: 2496m
+    memswap_limit: 2496m
+    pids_limit: 256
+    image: ${PAIL_PQC_GATE_IMAGE:?run.py sets the ROS 2 Lyrical gate image, the optional archive of the bundle}
+    user: ${PAIL_PQC_USER:?run.py sets the user of this run, who owns its keys}
+    network_mode: service:netspace
+    ipc: service:netspace
+    cap_drop: [ALL]
+    pull_policy: never
+    entrypoint: [/bin/bash, -c]
+    # Two stand-in nodes (a planner that asks for a small motion, a sensor feed) and the gate node of the image.
+    command:
+      - |
+        source /opt/ros/$$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash
+        ROS_SECURITY_ENCLAVE_OVERRIDE=/oem_planner python3 -u /example/robot.py planner > /log/planner.log 2>&1 &
+        ROS_SECURITY_ENCLAVE_OVERRIDE=/safety_adapter python3 -u /example/robot.py sensor > /log/sensor.log 2>&1 &
+        ROS_SECURITY_ENCLAVE_OVERRIDE=/pep_gate exec /usr/local/bin/pep_gate_entrypoint.sh
+    volumes:
+      - ${PAIL_PQC_STATE}/config:/etc/pail:ro
+      # the gate keeps its own record of the last bundle it accepted (the Issuer side reads the other form of the bundle)
+      - ${PAIL_PQC_STATE}/keyring-state-gate:/var/lib/pail_keyring
+      - ${PAIL_PQC_STATE}/log:/log
+      - ${PAIL_PQC_EXAMPLE}:/example:ro
+    environment:
+      <<: *ros
+      HOME: /tmp
+      PAIL_PROFILE: dev
+      PAIL_ROBOT_ID: robot-01
+      PAIL_ROBOT_CLASS: diff_drive_amr
+      PAIL_GRPC_TLS: "on"
+      PAIL_GRPC_CERT: /etc/pail/grpc_certs/robot-01/client.crt
+      PAIL_GRPC_KEY: /etc/pail/grpc_certs/robot-01/client.key
+      PAIL_TOKEN_PROVIDER_MODE: grpc
+      PAIL_TOKEN_SERVICE_ADDR: 127.0.0.1:50051
+      PAIL_KEYRING_MODE: bundle
+      # The bundle the gate reads. run.py puts the signed bundle here, and for two checks a copy with one signature changed.
+      PAIL_KEYRING_BUNDLE: /etc/pail/keys/gate_bundle.json
+      PAIL_ROOT_PUBKEY_FILE: /etc/pail/keys/root_pub.b64
+      PAIL_ROOT_PQ_PUBKEY_FILE: /etc/pail/keys/root_pq_pub.b64
+      PAIL_KEYRING_STATE: /var/lib/pail_keyring/state.json
+      PAIL_KEYRING_MAX_LIFETIME_SEC: "86400"
+
+networks:
+  default:
+    internal: true

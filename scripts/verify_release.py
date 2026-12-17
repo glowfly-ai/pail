@@ -13,9 +13,12 @@ from release_identity import validate_identity
 
 
 ISSUER_DIR = 'cloud/issuer/'
-BUSL_SPDX = 'SPDX-License-Identifier: BUSL-1.1'
+B_SPDX = 'SPDX-License-Identifier: LicenseRef-Proprietary'
 PROLOGUE = 8
-RE_BUSL_HEADER = re.compile(r'^\s*(?:#|//|/\*|\*|<!--|;|--)\s*SPDX-License-Identifier:\s*BUSL-1\.1\b')
+# The issuer bundle is proprietary and not published as source. Archives delivered before 2026-12-13 (the rc-era
+# deliveries this tool still verifies) carry that era's SPDX-License-Identifier: BUSL-1.1 header; it is accepted
+# only so that a historical archive still verifies, never written by any current tool.
+RE_B_HEADER = re.compile(r'^\s*(?:#|//|/\*|\*|<!--|;|--)\s*SPDX-License-Identifier:\s*(?:LicenseRef-Proprietary|BUSL-1\.1)\b')
 
 
 def verify_with_go(root, manifest, public_key, expected_fingerprint=None):
@@ -129,9 +132,9 @@ def check_bundle_map(root, m):
             except OSError:
                 out.append('BUNDLE_MAP_UNREADABLE ' + name)
                 continue
-            if not any(RE_BUSL_HEADER.match(line) for line in head):
+            if not any(RE_B_HEADER.match(line) for line in head):
                 out.append('BUNDLE_MAP_SPDX %s is bundle issuer outside %s but does not state %s'
-                           % (name, ISSUER_DIR, BUSL_SPDX))
+                           % (name, ISSUER_DIR, B_SPDX))
     counts = m.get('bundle_file_counts')
     if counts is not None and counts != tally:
         out.append('BUNDLE_MAP_COUNTS bundle_file_counts %r disagrees with the map %r' % (counts, tally))
@@ -147,9 +150,9 @@ def check_bundle_map(root, m):
             head = (root / name).read_text(errors='replace').splitlines()[:PROLOGUE]
         except OSError:
             continue  # a missing or unreadable file is already reported above (MISSING / MISMATCH)
-        if any(RE_BUSL_HEADER.match(line) for line in head):
+        if any(RE_B_HEADER.match(line) for line in head):
             out.append('BUNDLE_MAP_SPDX_REVERSE %s states %s in its prologue but the map labels it core'
-                       % (name, BUSL_SPDX))
+                       % (name, B_SPDX))
     return out
 
 
@@ -163,6 +166,8 @@ def main():
     ap.add_argument('--public-key', type=Path, help='publisher public key (PEM); default <root>/RELEASE-SIGNING-KEY.pub')
     ap.add_argument('--expected-fingerprint', help='sha256 of the raw public key obtained outside the archive; a key that differs is refused')
     ap.add_argument('--allow-unsigned', action='store_true', help='accept the archive on digests only when no .sig is beside the manifest (the default refuses)')
+    ap.add_argument('--pq-key', type=Path, help='require ML-DSA-65 with this public key')
+    ap.add_argument('--expected-pq-fingerprint')
     a = ap.parse_args()
     try:
         bad, count, signature, bundle = verify(a.root.absolute(), a.manifest, a.zip, a.expected_release,
@@ -178,6 +183,13 @@ def main():
     # P22-L1: the manifest says whether a signature is required; a required signature that is absent is a failure,
     # not a quiet fall-back to digests. P22-M1: the key is checked against a fingerprint from outside the archive.
     required = not a.allow_unsigned   # P23-M1: nothing inside the archive can waive the signature
+    bundled_pq = a.root / 'RELEASE-SIGNING-KEY-MLDSA65.pub'
+    pq = a.pq_key or bundled_pq
+    dual = a.pq_key is not None or a.expected_pq_fingerprint is not None or bundled_pq.exists()
+    if dual and (not pq.is_file() or not public_key.is_file()):
+        print('SIGNATURE: required public key unavailable')
+        return 2
+    required = required or dual
     sig_failed = False
     if Path(str(a.manifest) + '.sig').is_file():
         import importlib.util
@@ -189,7 +201,12 @@ def main():
             src, msg = verify_with_go(a.root, a.manifest, public_key, a.expected_fingerprint)
             if src is None:
                 src, msg = mod.verify_one(public_key, a.manifest, a.expected_fingerprint)
+            if src == 0 and dual:
+                src, detail = mod.verify_pq(a.manifest, pq, a.expected_pq_fingerprint)
+                msg = detail if src else msg + '; ' + detail
             print('SIGNATURE:', msg)
+            if dual and src == 2 and not bad:
+                return 2
             sig_failed = src == 1 or (src == 2 and required)
         else:
             print('SIGNATURE: .sig present but no public key at', public_key)

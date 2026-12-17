@@ -122,7 +122,8 @@ int main() {
     const auto returned_ms = std::chrono::duration_cast<ms>(std::chrono::steady_clock::now() - t0).count();
     // PAIL-CASE: fatal_worker_enqueue_does_not_block
     Row("enqueue_does_not_block", returned_ms < 5, std::to_string(returned_ms) + " ms");
-    const bool ok = wait_until([&] { return confirmed.load() == 1; }, 2000);
+    // The hook raises the count first and stores the attempts after it: wait for both, then judge the value.
+    const bool ok = wait_until([&] { return confirmed.load() == 1 && confirmed_attempts.load() != 0; }, 2000);
     // PAIL-CASE: fatal_worker_retries_until_confirmed
     Row("retries_until_confirmed", ok && p.calls.load() == 3 && failed.load() == 2 && confirmed_attempts.load() == 3 && w.confirmed() == 1 && w.pending() == 0,
         "calls=" + std::to_string(p.calls.load()) + " failed_hooks=" + std::to_string(failed.load()) +

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 
 
@@ -232,7 +233,7 @@ def runtime_images(root):
     """The evaluation bundle places images.lock.json beside pail-core, not in its source.
 
     Returns {role: image ID} for the roles that are loaded. Every role of the architecture must be in the lock and
-    loaded, except an optional one (the Jazzy gate of an amd64 bundle), which is left out of the result while its
+    loaded, except an optional one (the Jazzy gate of an amd64 bundle, the Lyrical gate of an ARM64 bundle), which is left out of the result while its
     image is not in the store; when it is there it gets every check the others get.
 
     Keeping the lock outside the source avoids a circular source-hash/image-ID dependency.
@@ -349,7 +350,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root', required=True, type=Path)
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument('--role', choices=('issuer', 'microduck', 'tb3_gate', 'tb3_gate_jazzy'))
+    what.add_argument('--role', choices=_platform().BASE_ROLES + _platform().OPTIONAL_ROLES)
     what.add_argument('--platform', action='store_true', help='print native, or emulated bundle=<arch> docker=<arch>')
     args = ap.parse_args()
     print(platform_note(args.root) if args.platform else runtime_images(args.root)[args.role])

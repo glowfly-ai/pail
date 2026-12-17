@@ -45,18 +45,18 @@ pail_narrow_private_keys() {
 # also pass existing source material so the rejection path is actually testable.
 
 pail_assert_private_key_modes() {
-  local prefix="$1"
+  local strip="$1"
   shift
   local f mode
   local -a wide=()
   while IFS= read -r -d '' f; do
     if ! mode="$(pail_mode_of "$f")" || [ -z "$mode" ]; then
       # Unreadable modes are failures too; missing stat must not disable this guard.
-      wide+=("$(printf '%s  %s' '????' "${f#"${prefix}"}")")
+      wide+=("$(printf '%s  %s' '????' "${f#"${strip}"}")")
       continue
     fi
     if pail_mode_too_wide "$mode"; then
-      wide+=("$(printf '%s  %s' "$mode" "${f#"${prefix}"}")")
+      wide+=("$(printf '%s  %s' "$mode" "${f#"${strip}"}")")
     fi
   done < <(pail_private_keys "$@")
   if [ "${#wide[@]}" -eq 0 ]; then

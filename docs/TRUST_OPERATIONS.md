@@ -61,6 +61,9 @@ The procedure has six stages. Each stage has an input, an output and a piece of 
 none of them is implied by another. Neither generating a bundle nor applying it to a gate requires stopping anything;
 applying one to the Issuer does.
 
+`trust_admin.py` was tested with key bundles of schema 1. It refuses a bundle file above 32,768 bytes; a schema 2
+bundle with eight or more ML-DSA-65 keys is above that.
+
 Stages 1 to 3 are run from the Core root, and the command lines below can be followed as they stand. They use
 three values:
 

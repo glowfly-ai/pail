@@ -12,8 +12,12 @@ to it and its verdict back is an *adapter* (`spec/ADAPTER_CONTRACT.md`):
 
 | Adapter | Where | Needs ROS? |
 |---|---|---|
-| ROS 2 gate node (`pail_pep_gate`) | `robot/pail_pep_gate` — compiles these sources in, `add_subdirectory`s this CMake | yes |
+| ROS 2 gate node (`pail_pep_gate`) | `robot/pail_pep_gate` — links the static decision core this directory installs as the package `pail_gate` | yes |
 | Microduck (`pail-duckd`, Rust) | `adapters/microduck/`; links `libpail_gate.so` through the C ABI | **no** |
+
+This directory is also the ROS 2 package `pail_gate` (`package.xml`, build type `cmake`): `colcon build` builds and
+installs it like any CMake package, and the gate node finds it with `find_package(pail_gate)`. The source build of
+the robot-side packages is described in `../docs/BUILD_FROM_SOURCE.md`.
 
 ## Build (no ROS)
 
@@ -31,12 +35,16 @@ a ROS installation — that image is the proof that a non-ROS port needs nothing
 ROS workspace.
 
 Outputs: `libpail_gate.so` (SONAME 1), the headers, and the ABI `.proto` a binding
-generator needs. The ABI major is `pail_gate_abi_version()`; an adapter refuses to run
+generator needs; for C++ consumers also two static decision cores with their CMake package
+files (`pail_gate::pail_gate_core`, and `pail_gate::pail_gate_core_nopb`, the core as a gate built
+without its token-service client links it: it refuses every token). The ABI major is `pail_gate_abi_version()`; an adapter refuses to run
 against a different major.
 
 ## Batteries
 
-The same ctest names run here and inside the ROS workspace (see the distributed CMake test registrations):
+The tests are registered by this directory's CMake and run in its build directory, whether it is
+built alone or as the package `pail_gate` of a ROS 2 workspace (the gate node's package registers
+only its own tests). Among them:
 `gate_core`, `gate_failclosed`, `gate_defaults`, `world_match`, `time_strict`, `clock_drift`,
 `contract_golden` (the frozen token vectors under `../spec/vectors`), `ra_boundary`,
 `token_v5`, `session_snapshot`, `skills_load`, `key_revocation`, `keyring_bundle`, `gate_two_doors` (the C++ session and the C ABI side by
@@ -47,8 +55,9 @@ side, `G-ADP-03/04/05`).
 Two residues of where the code grew, both deliberate so the move is provably behaviour-free:
 
 - `strict_verify.cpp` and `keyring_bundle.cpp` guard their libsodium/protobuf paths with
-  `#if PAIL_ENABLE_GRPC == 1` (the ROS package's build option). This CMake defines it
-  unconditionally — the library always has both — and without it the crypto paths compile
+  `#if PAIL_ENABLE_GRPC == 1` (the ROS package's build option). This CMake defines it as 1
+  for the shared library and the full static core — they always have both. Only the second
+  static core (`pail_gate_core_nopb`) is compiled with 0, and without it the crypto paths compile
   to stubs answering `ERR_GRPC_DISABLED` (measured 2026-09-06: 5 of 11 batteries red).
 - The C++ namespace is still `pail_pep_gate` — the library grew inside the ROS 2 gate package
 and was moved out with its sources unchanged so that the move is
@@ -177,3 +186,24 @@ is persisted. This is not bundle age. Root signature, rollback and expiry
 checks remain independent. The ROS wrapper refuses startup for these policy
 errors. The Go loader requires an explicit policy; do not infer identical
 unset-variable behavior across languages. Rebuild C++ clients with this library.
+
+### Local dual-signature requirement
+
+Build with `-DPAIL_GATE_DUAL=ON` (OpenSSL 3.5+). For `LoadTrustedKeyring`
+(including the ABI session), set `PAIL_DUAL_TRUST_FILE` to a trusted local
+file before startup. Protect both the environment and the file from writes
+by untrusted users. The file contains one ASCII record, at most 4096 bytes,
+with an optional final LF:
+
+```
+policy:ed_generation:ml_generation:ed_id:ml_id:ml_spki_base64
+```
+
+Use positive decimal uint64 values, IDs of 1–64 characters from `[A-Za-z0-9._-]`,
+and standard unwrapped Base64 of the ML-DSA-65 public key (DER SPKI).
+The Ed25519 public key comes from the keyring. Never put private keys here.
+Only an unset variable selects the legacy default. Empty paths, missing files
+and malformed records return an empty keyring with `ERR_DUAL_CONFIG`.
+An OFF build cannot honor a dual requirement and rejects both token formats.
+Bundle updates retain the startup pins. Start a new session to change pins.
+Low-level `LoadKeyringBundle` and `LoadKeyringJSON` do not read this variable.

@@ -119,4 +119,7 @@ message Info {
   bool estop_active = 15;
   int32 unreachable_streak = 16;
   uint32 consumed_size = 17;
+  uint32 bundle_schema = 18;
+  uint64 policy_generation = 19;
+  bool dual_enabled = 20;
 }

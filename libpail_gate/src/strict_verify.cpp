@@ -5,6 +5,11 @@
 
 #if PAIL_ENABLE_GRPC == 1
 
+#if PAIL_GATE_DUAL
+#include <memory>
+#include "ag1.hpp"
+#include "bundle_crypto.hpp"
+#endif
 #include <set>
 #include <sodium.h>
 
@@ -17,6 +22,24 @@
 // signed-bundle loader; this file keeps the protobuf-dependent verification.
 
 namespace pail_pep_gate {
+#if PAIL_GATE_DUAL
+namespace {
+struct BundleProvider {
+  BundleProvider() {
+#ifdef PAIL_TEST_AG1
+    trialIssuerKey = [](ag1::Bytes der, unsigned suite) {
+      const char *name = suite == 2 ? "ML-DSA-44" : "ML-DSA-87";
+      return (suite == 2 || suite == 3) && bool(ag1::publicKey(der, name));
+    };
+#endif
+    bundlePQCheck = [](ag1::Bytes der, ag1::Bytes input, ag1::Bytes sig) {
+      auto k = ag1::publicKey(der,"ML-DSA-65");
+      return k && (input.empty() ? sig.empty() : ag1::check(k.get(),input,sig));
+    };
+  }
+} provider;
+}
+#endif
 
 // [OR3/X12②] canon A §3.5. The prefix is 17 ASCII bytes and is part of the
 // frozen definition — it keeps this digest distinct from the issuer's
@@ -119,6 +142,59 @@ const char *CheckTokenTimeWindow(int64_t not_before_ms, int64_t not_after_ms, in
   return "OK";
 }
 
+#if PAIL_GATE_DUAL
+// Reconstruct the complete signed prefix from local pins and the outer token.
+// No untrusted offset, algorithm selection or second verification mode.
+static bool VerifyDual(const ActiveTokenView &tv, const DualTrust &d,
+                       const std::vector<unsigned char> &ed) {
+  const auto &body = tv.action_token_bytes;
+  const auto &wire = tv.signature_bytes;
+  if (ed.size() != 32 || body.empty() || body.size() > 4096 ||
+      d.ed_id != tv.key_id_bytes || d.ed_id.empty() || d.ed_id.size() > 64 ||
+      d.ml_id.empty() || d.ml_id.size() > 64 || d.ml_der.empty() || d.ml_der.size() > 4096)
+    return false;
+
+  std::string msg("PAIL-SIG\x01\x00\x01", 11);
+  auto put = [&](uint64_t value, int bytes) {
+    for (int i = bytes - 1; i >= 0; --i) msg.push_back(static_cast<char>(value >> (8 * i)));
+  };
+  auto ref = [&](int algorithm, uint64_t generation, const std::string &id) {
+    put(algorithm, 2);
+    put(generation, 8);
+    put(id.size(), 1);
+    msg += id;
+  };
+  put(d.policy, 8);
+  put(2, 1);
+  ref(1, d.ed_generation, d.ed_id);
+  ref(2, d.ml_generation, d.ml_id);
+  put(body.size(), 4);
+  msg += body;
+  constexpr size_t e = 64, m = 3309;
+  const size_t end = msg.size();
+  if (wire.size() != end + 4 + e + m || wire.compare(0, end, msg) != 0) return false;
+  const auto *p = reinterpret_cast<const unsigned char *>(wire.data());
+  auto length = [p](size_t i) { return size_t(p[i]) * 256 + p[i+1]; };
+  if (length(end) != e || length(end + 2 + e) != m ||
+      crypto_sign_ed25519_verify_detached(p + end + 2, p, end, ed.data()) != 0) return false;
+
+  const auto *start = reinterpret_cast<const unsigned char *>(d.ml_der.data());
+  auto *cursor = start;
+  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+      d2i_PUBKEY(nullptr, &cursor, d.ml_der.size()), EVP_PKEY_free);
+  if (!key || cursor != start + d.ml_der.size() || EVP_PKEY_is_a(key.get(), "ML-DSA-65") != 1)
+    return false;
+  const int n = i2d_PUBKEY(key.get(), nullptr);
+  if (n <= 0 || static_cast<size_t>(n) != d.ml_der.size()) return false;
+  std::string canonical(n, '\0');
+  auto *out = reinterpret_cast<unsigned char *>(canonical.data());
+  if (i2d_PUBKEY(key.get(), &out) != n || canonical != d.ml_der) return false;
+  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+  return ctx && EVP_DigestVerifyInit(ctx.get(), nullptr, nullptr, nullptr, key.get()) == 1 &&
+         EVP_DigestVerify(ctx.get(), p + end + 4 + e, m, p, end) == 1;
+}
+#endif
+
 bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
                                 const std::string &expected_robot_id,
                                 const Keyring &keyring,
@@ -130,6 +206,18 @@ bool StrictVerifyActiveTokenView(const ActiveTokenView &tv,
                                        reason_code);
 }
 
+static bool VerifySelected(const ActiveTokenView &tv,
+                                   const std::string &expected_robot_id,
+                                   const Keyring &keyring,
+                                   int64_t clock_skew_ms,
+                                   int64_t now_ms,
+                                   VerifiedTokenInfo *out_info,
+                                   std::string *reason_code
+#if PAIL_GATE_DUAL
+                                   , const ag1::Selection *selection
+#endif
+                                   );
+
 bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
                                    const std::string &expected_robot_id,
                                    const Keyring &keyring,
@@ -137,6 +225,37 @@ bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
                                    int64_t now_ms,
                                    VerifiedTokenInfo *out_info,
                                    std::string *reason_code) {
+  return VerifySelected(tv, expected_robot_id, keyring, clock_skew_ms, now_ms, out_info, reason_code
+#if PAIL_GATE_DUAL
+                        , nullptr
+#endif
+                        );
+}
+
+#if PAIL_GATE_DUAL
+bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
+                                   const std::string &expected_robot_id,
+                                   const Keyring &keyring,
+                                   int64_t clock_skew_ms,
+                                   int64_t now_ms,
+                                   VerifiedTokenInfo *out_info,
+                                   std::string *reason_code,
+                                   const ag1::Selection &selection) {
+  return VerifySelected(tv, expected_robot_id, keyring, clock_skew_ms, now_ms, out_info, reason_code, &selection);
+}
+#endif
+
+static bool VerifySelected(const ActiveTokenView &tv,
+                                   const std::string &expected_robot_id,
+                                   const Keyring &keyring,
+                                   int64_t clock_skew_ms,
+                                   int64_t now_ms,
+                                   VerifiedTokenInfo *out_info,
+                                   std::string *reason_code
+#if PAIL_GATE_DUAL
+                                   , const ag1::Selection *selection
+#endif
+                                   ) {
   if (out_info) *out_info = VerifiedTokenInfo{};
   if (reason_code) *reason_code = "ERR_VERIFY";
 
@@ -162,26 +281,76 @@ bool StrictVerifyActiveTokenViewAt(const ActiveTokenView &tv,
   if (it == keyring.pubkeys.end()) {
     it = keyring.revoked.find(key_id_str);
     if (it == keyring.revoked.end()) {
-      if (reason_code) *reason_code = "ERR_UNKNOWN_KEY_ID";
+      if (reason_code) {
+        *reason_code = keyring.pubkeys.empty() && !keyring.load_refusal.empty()
+                           ? "ERR_TRUST_UNAVAILABLE" : "ERR_UNKNOWN_KEY_ID";
+      }
       return false;
     }
     key_is_revoked = true;
   }
 
   const auto &pub = it->second;
-  if (tv.signature_bytes.size() != crypto_sign_BYTES) {
-    if (reason_code) *reason_code = "ERR_BAD_SIGNATURE_SIZE";
+  if (
+#if PAIL_GATE_DUAL
+      selection ||
+#endif
+      keyring.bundle_schema == 2 || keyring.policy_generation || keyring.source.dual) {
+#if PAIL_GATE_DUAL
+    ag1::Selection bound{keyring.ag1_suite,keyring.source.ag1_scope,keyring.ag1_limit};
+    if (!keyring.source.ag1_path.empty()) {
+      if (!bound.limit || bound.scope != expected_robot_id ||
+          (selection && (selection->scope != bound.scope || selection->limit != bound.limit || selection->suite != bound.suite))) {
+        if (reason_code) *reason_code = "ERR_TAMPERED";
+        return false;
+      }
+      selection = &bound;
+    } else if (selection && keyring.bundle_schema == 2) {
+      if (reason_code) *reason_code = "ERR_TAMPERED";
+      return false;
+    }
+    const DualTrust *pin = nullptr;
+    if (keyring.bundle_schema == 2 || keyring.policy_generation) {
+      auto found = keyring.dual_pins.find(key_id_str);
+      if (found != keyring.dual_pins.end() && keyring.policy_generation &&
+          found->second.policy == keyring.policy_generation) pin = &found->second;
+    } else if (keyring.source.dual) pin = &*keyring.source.dual;
+    const auto verifyPermit = [&]() {
+      if (!pin) return false;
+      if (!selection) return VerifyDual(tv, *pin, pub);
+      if (pin->ed_id != key_id_str || pub.size() != 32 || tv.action_token_bytes.size() > 4096 ||
+          pin->ml_der.size() > 4096 || selection->scope.size() > 65535) return false;
+      // RFC 8410 Ed25519 SubjectPublicKeyInfo prefix for the raw keyring key.
+      std::string der("\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00", 12);
+      der.append(reinterpret_cast<const char *>(pub.data()), pub.size());
+      ag1::Policy policy{selection->scope, pin->policy, selection->suite,
+          pin->ed_generation, pin->ed_id, der, pin->ml_generation, pin->ml_id,
+          pin->ml_der, false, selection->limit};
+      return ag1::verify(policy, tv.signature_bytes, tv.action_token_bytes);
+    };
+    if (!verifyPermit()) {
+      if (reason_code) *reason_code = "ERR_TAMPERED";
+      return false;
+    }
+#else
+    if (reason_code) *reason_code = "ERR_DUAL_UNAVAILABLE";
     return false;
-  }
+#endif
+  } else {
+    if (tv.signature_bytes.size() != crypto_sign_BYTES) {
+      if (reason_code) *reason_code = "ERR_BAD_SIGNATURE_SIZE";
+      return false;
+    }
 
-  // Verify signature over ActionToken bytes.
-  if (crypto_sign_ed25519_verify_detached(
-          reinterpret_cast<const unsigned char *>(tv.signature_bytes.data()),
-          reinterpret_cast<const unsigned char *>(tv.action_token_bytes.data()),
-          tv.action_token_bytes.size(),
-          pub.data()) != 0) {
-    if (reason_code) *reason_code = "ERR_TAMPERED";
-    return false;
+    // Verify signature over ActionToken bytes.
+    if (crypto_sign_ed25519_verify_detached(
+            reinterpret_cast<const unsigned char *>(tv.signature_bytes.data()),
+            reinterpret_cast<const unsigned char *>(tv.action_token_bytes.data()),
+            tv.action_token_bytes.size(),
+            pub.data()) != 0) {
+      if (reason_code) *reason_code = "ERR_TAMPERED";
+      return false;
+    }
   }
 
   // `C-B16`: 서명이 맞아떨어진 **뒤에** 폐기를 낸다. 순서를 뒤집어 조회 직후에

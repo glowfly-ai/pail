@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# Reloads the units. On an upgrade a running gate and bridge are restarted on the new packages (the ROS packages this
+# package depends on are configured first). Enables nothing and starts nothing new.
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "$2" ]; then
+        systemctl try-restart pail-bridge.service pail-gate.service || echo "pail-robot: the gate or the bridge did not restart; see: journalctl -u pail-gate -u pail-bridge" >&2
+    fi
+fi
+exit 0

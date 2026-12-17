@@ -1,20 +1,25 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>pail_motion_bridge</name>
-  <version>0.1.0</version>
+  <version>0.2.10</version>
   <description>PAIL motion bridge: forwards /safe_cmd_vel to /drive_cmd_vel only while the permit heartbeat is alive (M4 deadman)</description>
-  <maintainer email="dev@glowfly.example">Glowfly</maintainer>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
   <build_depend>pkg-config</build_depend>
-  <depend>libsodium-dev</depend>
+  <build_depend>libsodium-dev</build_depend>
 
   <depend>rclcpp</depend>
   <depend>geometry_msgs</depend>
   <depend>pail_msgs</depend>
   <depend>pail_deploy_guard</depend>
   <!-- DC-8: wall_clock.hpp only — the shared judgment clock  -->
-  <depend>pail_pep_gate</depend>
+  <build_depend>pail_gate</build_depend>
+  <!-- G61: latency_trace.hpp -->
+  <build_depend>pail_pep_gate</build_depend>
 
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
 </package>

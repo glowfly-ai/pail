@@ -13,13 +13,15 @@ package deploysec
 // socket path" started in production with an open plaintext port.
 
 import (
+	"bufio"
 	"bytes"
-	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -120,28 +122,84 @@ func h05Build(t *testing.T, name string) string {
 
 // h05Start runs the executable in the production profile (no PAIL_PROFILE) with
 // only the given settings, and returns its exit code and combined output. A
-// start-up refusal ends at once; ten seconds without an exit is a failure.
+// start-up refusal ends the process; a "listening" line means a listener was opened
+// before any refusal, and that is a failure at once. The judgement is on those events,
+// not on the speed of the machine: the 60 s bound only ends a start that does neither.
 func h05Start(t *testing.T, bin string, env map[string]string) (int, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	rc, out, err := h05Run(bin, env, t.TempDir(), 60*time.Second)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", filepath.Base(bin), err, out)
+	}
+	return rc, out
+}
+
+// h05Run is h05Start without the test: it returns an error instead of failing, so the
+// event rules themselves can be tested (s4_start_events_test.go).
+func h05Run(bin string, env map[string]string, dir string, hang time.Duration) (int, string, error) {
+	cmd := exec.Command(bin)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.Dir = t.TempDir()
+	cmd.Dir = dir
+	// An OS pipe, not an io.Pipe: Wait must return when the process ends, not when every
+	// holder of the write end (a child it left behind) has closed it. Its own process group,
+	// so that stopping it also stops what it started.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return 0, "", fmt.Errorf("pipe: %v", err)
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
+		return 0, "", fmt.Errorf("run: %v", err)
+	}
+	pw.Close() // the child holds its own copy
 	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	if ctx.Err() != nil {
-		t.Fatalf("%s did not exit within 10 s — it was not refused at start-up\n%s", filepath.Base(bin), out.String())
+	listened := make(chan struct{}, 1)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			line := sc.Text()
+			out.WriteString(line + "\n")
+			if strings.Contains(strings.ToLower(line), "listening") {
+				select {
+				case listened <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stop := func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-done
+		pr.Close()
+		<-readDone
 	}
-	var ee *exec.ExitError
-	if err != nil && !errors.As(err, &ee) {
-		t.Fatalf("run %s: %v", bin, err)
+	select {
+	case err := <-done:
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // anything it left behind
+		<-readDone
+		pr.Close()
+		var ee *exec.ExitError
+		if err != nil && !errors.As(err, &ee) {
+			return 0, out.String(), fmt.Errorf("run: %v", err)
+		}
+		return cmd.ProcessState.ExitCode(), out.String(), nil
+	case <-listened:
+		stop()
+		return -1, out.String(), errors.New("opened a listener (\"listening\") instead of refusing at start-up")
+	case <-time.After(hang):
+		stop()
+		return -1, out.String(), fmt.Errorf("neither refused nor listening within %v", hang)
 	}
-	return cmd.ProcessState.ExitCode(), out.String()
 }
 
 func h05WantRefusedForS4(t *testing.T, name string, env map[string]string, sock string) {

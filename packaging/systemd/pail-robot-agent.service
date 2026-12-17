@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# The PAIL robot agent: the gate's local front door to the Issuer.
+# Not enabled by the package; pail.target starts it (pail-setup install).
+
+[Unit]
+Description=PAIL robot agent
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+PartOf=pail.target
+
+[Service]
+ExecStart=/usr/bin/pail_robot_agent
+EnvironmentFile=-/etc/pail/agent.env
+StateDirectory=pail/agent pail/keyring
+RuntimeDirectory=pail
+User=pail
+Group=pail
+Type=simple
+Restart=on-failure
+RestartSec=5
+# 78 = the configuration is wrong: do not restart until it is fixed
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=-/etc/pail
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0700

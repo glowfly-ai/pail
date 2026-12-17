@@ -62,6 +62,11 @@ REASON_NAMES = {
     # 합쳐진다.** 0x41 은 아직 미러에 없지만(동결 격차 22종), 그 격차를 이
     # 값까지 늘리면 이번 조건이 닫으려는 것을 이번 커밋이 되돌리는 셈이다.
     0x44: "ERR_REVOKED_KEY_ID",
+    # PQC D06 (2026-12-12): a new burst reason comes with its mirror entry. Without
+    # it the reader writes `UNMAPPED`, and "this gate cannot check dual signatures"
+    # looks like any unregistered event on the evidence plane.
+    0x45: "ERR_DUAL_UNAVAILABLE",
+    0x46: "ERR_TRUST_UNAVAILABLE",
     0x81: "ERR_IDENTIFIER_FORMAT",
     0x99: "ERR_TAMPERED",
     0xFF: "UNMAPPED",

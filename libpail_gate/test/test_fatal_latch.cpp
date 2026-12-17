@@ -315,6 +315,37 @@ int main() {
         std::to_string(s.fatal_latch_size()).c_str());
   }
 
+  // An unanswered lookup grants nothing. Grace uses only the signed hold.
+  {
+    SessionDoor door(cfg, pol, m.keyring());
+    const int64_t t = WallNowMs();
+    door.safety("OK", t);
+    door.evidence(t);
+    door.token(m.response("tok-g", "chain-g", t));
+    const Lite grant = door.command(t + 10);
+    ROW("grace_grant", grant.permit && grant.chain == "chain-g" && grant.token == "tok-g", grant.str().c_str());
+    ActiveTokenView down;
+    down.ok = false;
+    down.status = "UNREACHABLE";
+    door.s.SetTokenView(down);
+    const Lite a = door.command(t + 20);
+    // PAIL-CASE: grace_empty_lookup
+    ROW("grace_empty_lookup", a.state == "PERMIT" && a.forward && !a.report && a.permit &&
+        a.chain == "chain-g" && a.token == "tok-g", a.str().c_str());
+    down.chain_id = "other-chain";
+    down.token_id = "other-token";
+    door.s.SetTokenView(down);
+    const Lite b = door.command(t + 30);
+    // PAIL-CASE: grace_foreign_lookup
+    ROW("grace_foreign_lookup", b.state == "PERMIT" && b.forward && !b.report && b.permit &&
+        b.chain == "chain-g" && b.token == "tok-g", b.str().c_str());
+    const Lite expired = door.recheck(t + 61000);
+    ROW("grace_expired", expired.state == "BLOCK" && expired.reason == "ERR_EXPIRED" &&
+        !expired.forward && !expired.permit, expired.str().c_str());
+    const Lite stopped = door.command(t + 61001);
+    ROW("grace_stopped", stopped.state == "BLOCK" && !stopped.forward && !stopped.permit, stopped.str().c_str());
+  }
+
   // ---- S8 (P18-H1, preview.18 evaluation E-wb4.0): E-STOP while the gate holds NO live permit
   //      because the issuer is unreachable. The pushed view is empty; before the fix the ESTOP
   //      reported empty ids, latched nothing, and the same token was permitted again after OK. ----

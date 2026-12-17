@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **공개 목적과 한계.** PAIL 0.2.8는 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
+> **공개 목적과 한계.** PAIL 0.2.10는 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
 
 > This is the Korean edition. The canonical document is
 > [`README.md`](README.md) (English).
@@ -33,7 +33,7 @@ Jetson Orin Nano Super(네이티브 CPU), L40S 위의 Isaac Sim(amd64)에서 측
 
 Docker 가 있는 노트북에서 명령 세 줄이다. 이슈어·게이트·모션 브리지는 실제 구성 요소이고,
 시뮬레이션인 것은 TurtleBot3 베이스와 태그 리더, 안전 피드뿐이다. 호스트 ROS 도, 계정도,
-하드웨어도 필요 없다. 평가 꾸러미는 [0.2.8 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.8)에서
+하드웨어도 필요 없다. 평가 꾸러미는 [0.2.10 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.10)에서
 아키텍처에 맞는 것을 받아 그 디렉터리에서 아래를 실행한다.
 
 ```sh
@@ -175,7 +175,7 @@ v5 스킬 등재부를 명시적으로 선택하고, 원본 관측과 기계 판
 첫 허가 명령 뒤 정상 상태에서 쟀다. 이 값은 게이트가 명령마다 허가증을 조회하는 방식으로
 잰 것이고, 그때는 그 방식뿐이었다. 그 뒤의 게이트 변경(세션 치명 래치, 치명 보고 워커 스레드,
 그 뒤의 래치 대체 경로, 그리고 0.2.8에서 허가증 조회를 명령 경로 밖으로 옮긴 기본값) 뒤에는
-배포 이미지로 다시 재지 않았다. `CHANGELOG.md`에 2026-12-08 측정용 빌드로 두 조회 방식을 잰 값이 있다. 이 값은 속도 명령 **토픽**이 드라이버 노드에 도착할
+배포 이미지로 다시 재지 않았다. 0.2.8 릴리스의 `CHANGELOG.md`에 2026-12-08 측정용 빌드로 두 조회 방식을 잰 값이 있다. 이 값은 속도 명령 **토픽**이 드라이버 노드에 도착할
 때까지의 시간이다. 그 아래의 드라이버·펌웨어·모터 제어 루프(TurtleBot3 의 OpenCR 20 ms
 모터 루프, ros2_control 의 `update_rate` 루프)는 포함하지 않으며 PAIL 은 그 층에 손대지
 않는다. 새 계획의 첫 명령은 토큰을 기다린다(게이트가 토큰을 쥘 때까지 `ERR_NO_TOKEN`);
@@ -259,13 +259,13 @@ fake 시험은 실제 로봇 인증이 아닙니다. Viam 구동체 API용 gRPC 
 들어 있습니다([`adapters/grpc_interposer`](adapters/grpc_interposer/README.ko.md)). 꾸러미에 그 이미지는 없고
 viam-server도 포함하지 않습니다.
 
-네이티브 독립 검증기를 빌드하려면 Go 1.27.4 이상이 필요합니다. Go가 없는 호스트는
-`golang:1.27.4` 이미지를 받은 뒤 검증기 자체는 네트워크 차단 상태의 Docker 로 돌릴 수 있습니다
+네이티브 독립 검증기를 빌드하려면 Go 1.27.5 이상이 필요합니다. Go가 없는 호스트는
+`golang:1.27.5` 이미지를 받은 뒤 검증기 자체는 네트워크 차단 상태의 Docker 로 돌릴 수 있습니다
 (최초 이미지 다운로드만 네트워크가 필요합니다):
 
 ```sh
 docker run --rm --network none -v "$PWD":/src:ro -w /src/cmd/pail-verify \
-  -e GOCACHE=/tmp/gc -e GOPATH=/tmp/gp golang:1.27.4 go test ./...
+  -e GOCACHE=/tmp/gc -e GOPATH=/tmp/gp golang:1.27.5 go test ./...
 ```
 
 릴리스 식별: [VERSION](VERSION), 변경: [CHANGELOG.md](CHANGELOG.md),
@@ -283,6 +283,14 @@ docker run --rm --network none -v "$PWD":/src:ro -w /src/cmd/pail-verify \
 - **Jetson(arm64 꾸러미):** [examples/nvidia/README.ko.md](examples/nvidia/README.ko.md)에 Orin
   Nano Super 에서 측정한 네이티브 CPU 프로필과 결함 스위트가 있다. GPU 워크로드와 Isaac ROS 는
   측정 범위 밖이다.
+- **ROS 2 패키지를 소스에서:** [docs/BUILD_FROM_SOURCE.ko.md](docs/BUILD_FROM_SOURCE.ko.md)는
+  게이트와 모션 브리지를 자기 colcon 작업 공간에서 `rosdep`과 `colcon`으로 빌드하는 안내다.
+  그렇게 빌드한 바이너리는 릴리스의 서명·검증 범위 밖이다.
+- **로봇에 Debian 꾸러미로(미리보기):** [INSTALL_APT.ko.md](docs/INSTALL_APT.ko.md)는 게이트, 모션
+  브리지, 로봇 에이전트를 릴리스의 오프라인 꾸러미 묶음에서 systemd 서비스로 설치하는 안내다.
+- **이중 서명(실험 기능):** [docs/PQC_EXPERIMENTAL.ko.md](docs/PQC_EXPERIMENTAL.ko.md)는 허가를 Ed25519와
+  ML-DSA-65로 두 번 서명했을 때 Ubuntu 26.04에서 빌드한 게이트가 무엇을 확인하는지, 운영에 쓰기에는 무엇이
+  빠져 있는지, 컴퓨터 한 대에서 어떻게 해 보는지 적은 문서다.
 
 ### 두 번째 구현을 만든다면
 
@@ -383,7 +391,7 @@ Microduck 경로에도 라이브 데모가 있습니다: `python3 evaluation.py 
 [`cmd/pail-recompute/`](cmd/pail-recompute/)(토큰에 서명된 world-slice 해시 재계산기)가 실린다.
 둘 다 생산자와 코드를 공유하지 않는 독립 Go 모듈이며 종료 코드는 `0` 검증됨 · `1` 발견 ·
 `2` 검증 불가 세 상태다. 명령과 벡터 수는 [영문 README](README.md#verify-the-evidence-yourself)를
-따른다. 네이티브 빌드에는 Go 1.27.4 이상이 필요하고, Go 가 없는 호스트는 영문 README 의 Docker
+따른다. 네이티브 빌드에는 Go 1.27.5 이상이 필요하고, Go 가 없는 호스트는 영문 README 의 Docker
 명령을 쓴다. 먼저 읽을 것은 초록이 아니라 도구가 **무엇을 거부하는가**다.
 
 ## 로봇 운영 계약 (실험적, 선택 활성화)

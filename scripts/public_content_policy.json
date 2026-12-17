@@ -78,11 +78,11 @@
       "path": "spec/vectors/contract/proto_schema.vec"
     },
     {
-      "sha256": "6741d481df08fe70808bb823c215807e1783de8b158205346e0fad9d4ab05e01",
+      "sha256": "fd5ff64c2b7eb413198bbfab3f4f2ebbb472a3a1e6128c7a33fe49690c8e8108",
       "path": "spec/vectors/contract/reason_dict.vec"
     },
     {
-      "sha256": "5d4d98709b594c0bbe49f11094cab249df13b4d0c997bc05ba32fda0a78a7746",
+      "sha256": "7372f049f347189127c44da90ee3af879f2319b0af76ef116b2b6514483abb80",
       "path": "spec/vectors/contract/record_types.vec"
     },
     {

@@ -16,11 +16,23 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"reflect"
 	"unicode/utf8"
 )
 
-const renewalMaxBytes = 32 * 1024
+// TrustInputMaxBytes bounds every trust input that is inspected before it is trusted:
+// a key bundle, its signed payload, the consumer observations of a renewal, and the files
+// the signing tool reads for a renewal. One value, so the agent, the tool and the issuer
+// give the same bundle the same verdict.
+//
+// It follows from the entry limit (128 keys and revoked keys together): an entry with an
+// ML-DSA-65 public key and names of at most 64 characters is about 3 KB, and a bundle of
+// 128 such entries is about 514 KB when its payload is compact and about 525 KB when it is
+// indented as prepare-revoke writes it. That is above 512 KiB, so the limit is 1 MiB, the
+// next power of two. An algorithm with a larger public key changes the size of an entry:
+// look at this value again when one is added.
+const TrustInputMaxBytes = 1 << 20
 const renewalMaxUnix int64 = 253402300799
 
 type RenewalConsumer struct {
@@ -50,11 +62,12 @@ func trustHash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToStri
 // uniqueJSON rejects ambiguous duplicate names, including escaped equivalents.
 // This stricter administrative boundary does not relax the runtime parser.
 func uniqueJSON(b []byte) error {
+	// The size first: an input above the limit is not interpreted at all.
+	if len(b) > TrustInputMaxBytes {
+		return fmt.Errorf("TRUST_METADATA_TOO_LARGE")
+	}
 	if !utf8.Valid(b) {
 		return fmt.Errorf("TRUST_JSON_ENCODING")
-	}
-	if len(b) > renewalMaxBytes {
-		return fmt.Errorf("TRUST_METADATA_TOO_LARGE")
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -115,7 +128,7 @@ func InspectTrustBundle(bundle []byte, root ed25519.PublicKey) (*BundlePayload, 
 	if e := uniqueJSON(bundle); e != nil {
 		return nil, nil, e
 	}
-	p, raw, e := VerifyBundle(bundle, root)
+	p, raw, e := VerifyConfiguredBundle(bundle, root, os.Getenv("PAIL_ROOT_PQ_PUBKEY_FILE"))
 	if e != nil {
 		return nil, nil, e
 	}
@@ -189,7 +202,12 @@ func PrepareTrustRenewal(bundle []byte, root ed25519.PublicKey, consumers []Rene
 	if e != nil {
 		return nil, e
 	}
-	if _, e = parsePayload(candidate); e != nil {
+	if p.PolicyGeneration > 0 {
+		_, e = ParsePayloadV2(candidate)
+	} else {
+		_, e = parsePayload(candidate)
+	}
+	if e != nil {
 		return nil, e
 	}
 	return &RenewalProposal{1, trustHash(bundle), trustHash(root), candidate, append([]RenewalConsumer(nil), consumers...), "NONE"}, nil

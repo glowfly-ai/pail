@@ -73,7 +73,8 @@ def reason_dump() -> dict[int, dict[str, str]]:
     # 2026-09-14 `SKL v2.1`: 한도 초과 요청 거부 코드(0x8A, NB)로 74 → 75.
     # 2026-10-01 `OI-01`: ERR_REPORT_GAP (0x5A, LOCAL) — the robot agent's report queue overflow summary; 75 → 76.
     # 2026-10-18 P19-M1: ERR_BUNDLE_CLOCK/LIFETIME/POLICY (0x8B-0x8D, LOCAL) registered; 76 → 79.
-    assert len(out) == 79, f"덤프 {len(out)}항목 — 79여야 한다"
+    # 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE (0x45, BURST) and ERR_DUAL_CONFIG (0x8E, LOCAL); 79 → 81.
+    assert len(out) == 85, f"dump has {len(out)} entries — want 85"
     return out
 
 
@@ -91,7 +92,7 @@ def record_dump() -> dict[str, int]:
     # 2026-09-04 AL-2(implementation contract D5)의 12 RecordContextSealed · 13 RecordPlanRejected 로 21종.
     # 2026-10-24 core-comm (PAIL-CORE-COMM-LLD-001 E/I): 100 RecordCoreOperation and 101 RecordCoreReport make 23.
     # The vector header was updated that day; this guard was not (found and corrected in the preview.35 presweep, 2026-10-25).
-    assert len(out) == 23, f"golden has {len(out)} record types; expected 23 (21 + core-comm 100/101)"
+    assert len(out) == 24, f"golden has {len(out)} record types; expected 24 (23 + PQ checkpoint)"
     return out
 
 
@@ -117,7 +118,9 @@ def test_rd02_mirror_names_match_dump():
     # 2026-08-14 E-W5: 0x81 미러 동반 등재로 9 → 10.
     # 2026-08-16 C-B16: 0x44 미러 동반 등재로 10 → 11.
     # 2026-08-22 D-L6: 0x1A 미러 동반 등재로 11 → 12.
-    assert checked == 12, f"미러 실항목 {checked} — 12여야 한다 (§1.5 실측)"
+    # 2026-12-12 PQC D06: 0x45 registered together with its mirror entry; 12 -> 13.
+    assert burst_verify.REASON_NAMES[0x46] == "ERR_TRUST_UNAVAILABLE"
+    assert checked == 14, f"mirror entries {checked} — want 14 (Q9)"
     print(f"GOLDEN-REASONS py mirror={checked} ok=True")
 
 
@@ -156,7 +159,8 @@ def test_rd04_missing_mirror_frozen():
     """RD-04: 버스트 평면 대비 미러 누락이 허용 목록 22종과 정확히 일치."""
     dump = reason_dump()
     burst_visible = {v for v, e in dump.items() if e["plane"] in ("BURST", "BOTH")}
-    assert len(burst_visible) == 34, f"버스트 평면 {len(burst_visible)}종 — 34여야 한다 (§1.5)"
+    # 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE 0x45 (BURST) registered with its mirror entry: 34 -> 35, gap stays 22.
+    assert len(burst_visible) == 36, f"burst plane has {len(burst_visible)} codes — want 36 (§1.5)"
     missing = sorted(burst_visible - set(burst_verify.REASON_NAMES))
     assert missing == RD04_MISSING_ALLOWED, (
         f"미러 누락이 동결 목록과 다름:\n 신규 누락={[hex(v) for v in sorted(set(missing) - set(RD04_MISSING_ALLOWED))]}"
@@ -198,6 +202,7 @@ RT_MIRROR = {
     "RecordChainRevoked": segment_chain.REC_CHAIN_REVOKED,
     "RecordCheckpoint": segment_chain.REC_CHECKPOINT,
     "RecordCheckpointV2": segment_chain.REC_CHECKPOINT_V2,
+    "RecordCheckpointPQ": segment_chain.REC_CHECKPOINT_PQ,
     "RecordSafeStop": segment_chain.REC_SAFE_STOP,
     "RecordOperatorEvent": segment_chain.REC_OPERATOR_EVENT,
     "RecordContextProvenance": segment_chain.REC_CONTEXT_PROVENANCE,
@@ -229,6 +234,7 @@ RT04_MISSING_ALLOWED = [
 def test_rt03_segment_chain_subset():
     """RT-03: segment_chain.py 9종이 골든의 부분집합이며 값 일치 — 사본 오류 탐지."""
     dump = record_dump()
+    assert dump["RecordCheckpointPQ"] == segment_chain.REC_CHECKPOINT_PQ == 33
     for name, value in RT_MIRROR.items():
         assert name in dump, f"{name}: 미러에 있으나 골든에 없음"
         assert dump[name] == value, f"{name}: 미러 {value} vs 골든 {dump[name]}"

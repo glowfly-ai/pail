@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,10 +14,17 @@
 
 namespace pail_pep_gate {
 
+// Local-only pins for Go dualpermit.Pair. ml_der is the full binary SPKI.
+struct DualTrust {
+  uint64_t policy{}, ed_generation{}, ml_generation{};
+  std::string ed_id, ml_id, ml_der;
+};
+
 // Where a keyring came from, kept so that a running gate can take up a newer bundle
 // through the same checks as a start (SEC-H02). Fixed when the gate starts: the
 // environment is read once, never again while the process runs.
 struct TrustSource {
+  std::string pq_root;
   std::string bundle_path;                 // empty = nothing to take up while running
   std::string state_path;
   std::vector<unsigned char> root_pub;
@@ -26,9 +35,19 @@ struct TrustSource {
   // The validity ceiling resolved at the first load, in seconds. -1 = not resolved yet
   // (the loader reads PAIL_KEYRING_MAX_LIFETIME_SEC once and records the result here).
   long long max_remaining_sec{-1};
+  // Set after loading and before constructing GateSession. Never inferred from a token.
+  std::string ag1_cutover;  // Absolute path pinned at startup, including for refresh.
+  std::string ag1_path, ag1_state, ag1_scope, ag1_floor;
+  std::vector<unsigned char> ag1_authority;
+  std::optional<DualTrust> dual{};  // absent: Ed25519 only; present: both required
 };
 
 struct Keyring {
+  std::map<std::string, DualTrust> dual_pins;
+  uint64_t policy_generation{};
+  unsigned ag1_limit{};
+  unsigned ag1_suite{1};  // Only signed P1 can select a trial suite.
+  unsigned bundle_schema{};
   // key_id (raw bytes) -> pubkey bytes (32)
   std::unordered_map<std::string, std::vector<unsigned char>> pubkeys;
 
@@ -47,6 +66,8 @@ struct Keyring {
   uint64_t bundle_version{0};
   long long expires_at_unix{0};
   TrustSource source;
+  // Session-owned with the keyring; an accepted replacement clears the refusal.
+  std::string load_refusal;
 };
 
 // Load keyring JSON from /etc/pail/keys/keyring.json.

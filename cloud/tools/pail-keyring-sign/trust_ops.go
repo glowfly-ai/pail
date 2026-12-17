@@ -25,11 +25,11 @@ func readTrustInput(path string) ([]byte, error) {
 		return nil, e
 	}
 	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, 32769))
+	b, e := io.ReadAll(io.LimitReader(f, crypto.TrustInputMaxBytes+1))
 	if e != nil {
 		return nil, e
 	}
-	if len(b) > 32768 {
+	if len(b) > crypto.TrustInputMaxBytes {
 		return nil, fmt.Errorf("TRUST_INPUT_TOO_LARGE")
 	}
 	return b, nil
@@ -37,6 +37,7 @@ func readTrustInput(path string) ([]byte, error) {
 func pubHash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 func cmdInspectJSON(args []string) error {
 	fs := flag.NewFlagSet("inspect-json", flag.ContinueOnError)
+	pqFlag(fs)
 	rootPath := fs.String("root-pub", "", "approved root public key file")
 	bundlePath := fs.String("bundle", "", "bundle file (signature checked, not runtime loaded)")
 	if e := fs.Parse(args); e != nil {
@@ -92,6 +93,7 @@ func cmdPrepareRenewal(args []string) error  { return cmdRenewal(args, false) }
 func cmdValidateRenewal(args []string) error { return cmdRenewal(args, true) }
 func cmdRenewal(args []string, validate bool) error {
 	fs := flag.NewFlagSet("renewal", flag.ContinueOnError)
+	pqFlag(fs)
 	rootPath := fs.String("root-pub", "", "approved root public key file")
 	basePath := fs.String("bundle", "", "base signed bundle")
 	consumersPath := fs.String("consumers", "", "fresh verified consumer observations JSON")

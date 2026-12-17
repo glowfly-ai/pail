@@ -90,7 +90,7 @@ func scanSegment(path string, expectTail *[32]byte, fn func(Record) error) (scan
 	if string(hdr[0:4]) != segMagic {
 		return res, fmt.Errorf("bad segment magic %q", hdr[0:4])
 	}
-	if v := binary.LittleEndian.Uint32(hdr[4:8]); v != segVersion {
+	if v := binary.LittleEndian.Uint32(hdr[4:8]); v != segVersion && v != 3 {
 		return res, fmt.Errorf("unsupported segment version=%d", v)
 	}
 	res.segSeq = binary.LittleEndian.Uint64(hdr[8:16])

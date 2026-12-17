@@ -122,9 +122,38 @@ func TestDictionaryPopulation(t *testing.T) {
 	// 2026-10-18 P19-M1 (preview.19 evaluation): ERR_BUNDLE_CLOCK (0x8B) · ERR_BUNDLE_LIFETIME (0x8C)
 	//   · ERR_BUNDLE_POLICY (0x8D), LOCAL — the keyring-bundle remaining-validity refusals that the
 	//   gate had been issuing without an entry. 76 → 79.
-	const want = 79
+	// 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE (0x45, BURST) · ERR_DUAL_CONFIG (0x8E, LOCAL) — the
+	//   dual-signature refusals the gate issued without an entry. 79 → 81.
+	const want = 85
 	if len(table) != want {
 		t.Errorf("DN3 등재는 %d항목이어야 한다, got %d — 마일스톤과 사전이 어긋났다",
 			want, len(table))
+	}
+}
+
+// TestDualReasonsClassified — PQC D06 (PAIL-PQC-D06-test-LLD-v1 §1). The expected
+// fields come from the design's classification table (functional HLD §3), not from
+// the table under test: a build/config mismatch is ANOMALY and needs an operator
+// change (CONDITIONAL), never a tamper verdict and never self-resolving.
+func TestDualReasonsClassified(t *testing.T) {
+	for _, w := range []Entry{
+		{Code: "ERR_DUAL_UNAVAILABLE", Value: 0x45, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+		{Code: "ERR_TRUST_UNAVAILABLE", Value: 0x46, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+		{Code: "ERR_DUAL_CONFIG", Value: 0x8E, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+		{Code: "ERR_BUNDLE_PQ_SIG", Value: 0x8F, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevSuspectedTamper, FloorMS: 5000},
+		{Code: "ERR_BUNDLE_PQ_ROOT", Value: 0x90, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+		{Code: "ERR_BUNDLE_POLICY_GENERATION", Value: 0x91, Plane: PlaneLocal, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 5000},
+	} {
+		got, ok := Lookup(w.Code)
+		if !ok {
+			t.Errorf("%s is not registered — the burst would carry 0xFF", w.Code)
+			continue
+		}
+		if got != w {
+			t.Errorf("%s: got %+v, want %+v", w.Code, got, w)
+		}
+		if ValueOf(w.Code) == Unregistered {
+			t.Errorf("%s: ValueOf returns the unregistered 0xFF", w.Code)
+		}
 	}
 }

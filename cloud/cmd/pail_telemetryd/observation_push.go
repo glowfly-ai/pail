@@ -47,7 +47,11 @@ func pushTLS(caPath, certPath, keyPath string) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("push-cert/key: %w", err)
 	}
-	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}, nil
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool}
+	if err := grpcauth.ConfigurePQ(cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // pushHandler judges one upload. registry: fingerprint -> robot; collector: the

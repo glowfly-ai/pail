@@ -703,7 +703,7 @@ jobs:
           p = "/tmp/bnd/cloud/issuer/internal/grpcserver/server.go"
           if os.path.exists(p):
               s = open(p, encoding="utf-8").read()
-              old = "SPDX-License-Identifier: BUSL-1.1"
+              old = "SPDX-License-Identifier: LicenseRef-Proprietary"
               if s[:400].count(old) != 1:
                   raise SystemExit("Cannot construct/validate CI control - Positive control - issuer file under the Apache header")
               open(p, "w", encoding="utf-8").write(s.replace(old, "SPDX-License-Identifier: Apache-2.0", 1))
@@ -742,7 +742,7 @@ jobs:
           if os.path.exists(p):
               s = open(p, encoding="utf-8").read()
               first, rest = s.split("\n", 1)
-              if "SPDX-License-Identifier: BUSL-1.1" not in first:
+              if "SPDX-License-Identifier: LicenseRef-Proprietary" not in first:
                   raise SystemExit("Cannot construct/validate CI control - Positive control - declared issuer file loses its bundle-B SPDX header")
               open(p, "w", encoding="utf-8").write(rest)
               print("CI detail - Positive control - declared issuer file loses its bundle-B SPDX header")
@@ -752,7 +752,7 @@ jobs:
               # the declared file without its bundle-B header; the checker must then name that file.
               g = "/tmp/bnd/cloud/issuer/internal/grpcserver/server.go"
               os.makedirs(os.path.dirname(g))
-              open(g, "w", encoding="utf-8").write("// SPDX-License-Identifier: BUSL-1.1\npackage grpcserver\n")
+              open(g, "w", encoding="utf-8").write("// SPDX-License-Identifier: LicenseRef-Proprietary\npackage grpcserver\n")
               os.makedirs(os.path.dirname(p), exist_ok=True)
               open(p, "w", encoding="utf-8").write("workloads: []\n")
               print("CI detail - Positive control - declared issuer file loses its bundle-B SPDX header (Core-only tree: synthetic bundle B planted)")
@@ -774,9 +774,9 @@ jobs:
           # A non-source file, so exactly one observation point (B8) can answer.
           p = "/tmp/bnd/examples/tb3/compose.yaml"
           s = open(p, encoding="utf-8").read()
-          if "SPDX-License-Identifier: BUSL-1.1" in s:
+          if "SPDX-License-Identifier: LicenseRef-Proprietary" in s:
               raise SystemExit("Cannot construct/validate CI control - Positive control - undeclared file claims the bundle-B SPDX header")
-          open(p, "w", encoding="utf-8").write("# SPDX-License-Identifier: BUSL-1.1\n" + s)
+          open(p, "w", encoding="utf-8").write("# SPDX-License-Identifier: LicenseRef-Proprietary\n" + s)
           print("CI detail - Positive control - undeclared file claims the bundle-B SPDX header")
           PY
           rc=0; ( cd /tmp/bnd && python3 spec/tools/spec_bundle_check.py ) || rc=$?

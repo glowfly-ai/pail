@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# Creates the user and the folders and reloads the units. Enables nothing, starts nothing new, makes no key and
+# uses no network: pail-setup install does the rest. On an upgrade a running agent is restarted on the new binary.
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/pail.conf
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/pail.conf
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if [ -n "$2" ]; then
+            systemctl try-restart pail-robot-agent.service || echo "pail-robot-agent: the agent did not restart; see: journalctl -u pail-robot-agent" >&2
+        fi
+    fi
+fi
+exit 0

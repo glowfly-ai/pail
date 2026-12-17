@@ -918,6 +918,11 @@ func main() {
 	if port == "" {
 		port = "50051"
 	}
+	// D7: PAIL_NORTHBOUND_ADDR names the one address the front door listens on (empty: every interface).
+	northboundAddr, err := northboundListenAddress(os.Getenv("PAIL_NORTHBOUND_ADDR"), port)
+	if err != nil {
+		deploysec.RefuseConfig("pail_robot_agent", err)
+	}
 	// HA3 failover (HA LLD §5.2): PAIL_CLOUD_ADDR may be a comma-separated
 	// ordered list. All RPCs go to the current address; UNAVAILABLE or a
 	// STANDBY refusal rotates to the next (see failover.go).
@@ -932,7 +937,7 @@ func main() {
 		}
 	}
 	if len(cloudAddrs) == 0 {
-		log.Fatalf("PAIL_CLOUD_ADDR: no usable address in %q", cloudAddr)
+		deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("PAIL_CLOUD_ADDR: no usable address in %q", cloudAddr))
 	}
 	robotID := os.Getenv("PAIL_ROBOT_ID")
 	if robotID == "" {
@@ -943,9 +948,10 @@ func main() {
 	var dialOpts []grpc.DialOption
 	var loadedClientFingerprint string
 	if grpcauth.TLSEnabled() {
-		creds, fp, err := grpcauth.ClientTLSWithFingerprint("", "", "")
+		creds, fp, err := grpcauth.IssuerClientTLS("", "", "")
 		if err != nil {
-			log.Fatalf("grpc client mTLS init: %v", err)
+			// a missing, unreadable or malformed file is a configuration refusal (78), not a restart (1)
+			deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("grpc client mTLS init: %w", err))
 		}
 		loadedClientFingerprint = fp
 		dialOpts = append(dialOpts, grpc.WithTransportCredentials(creds))
@@ -962,7 +968,7 @@ func main() {
 	if v := os.Getenv("PAIL_RECONNECT_MAX_BACKOFF_MS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
-			log.Fatalf("PAIL_RECONNECT_MAX_BACKOFF_MS: invalid value %q", v)
+			deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("PAIL_RECONNECT_MAX_BACKOFF_MS: invalid value %q", v))
 		}
 		maxBackoffMs = n
 	}
@@ -1019,7 +1025,7 @@ func main() {
 	}
 	keypair, err := crypto.LoadEd25519KeypairJSON(agentKeyPath, agentKeyID)
 	if err != nil {
-		log.Fatalf("burst sign key: %v", err)
+		deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("burst sign key %s: %w", agentKeyPath, err))
 	}
 	log.Printf("burst sign key: %s (%s)", keypair.KeyID, agentKeyPath)
 	// S8 check (5) on the key actually loaded: the path check in Preflight does
@@ -1033,7 +1039,7 @@ func main() {
 	if v := os.Getenv("PAIL_TOKEN_MIRROR_MS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
-			log.Fatalf("PAIL_TOKEN_MIRROR_MS: invalid value %q", v)
+			deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("PAIL_TOKEN_MIRROR_MS: invalid value %q", v))
 		}
 		mirrorMs = n
 	}
@@ -1108,14 +1114,14 @@ func main() {
 	if grpcauth.TLSEnabled() {
 		creds, err := grpcauth.ServerTLS("", "", "")
 		if err != nil {
-			log.Fatalf("grpc mTLS init (run scripts/sros2_provision.sh; PAIL_GRPC_TLS=off is DEV ONLY): %v", err)
+			deploysec.RefuseConfig("pail_robot_agent", fmt.Errorf("grpc mTLS init (run scripts/sros2_provision.sh; PAIL_GRPC_TLS=off is DEV ONLY): %w", err))
 		}
 		serverOpts = append(serverOpts, grpc.Creds(creds))
 		log.Printf("robot-agent gRPC: mTLS enabled (client certificate required)")
 	} else {
 		log.Printf("WARNING: PAIL_GRPC_TLS=off — plaintext gRPC is DEV ONLY (LLD-v2 §3)")
 	}
-	lis, err := net.Listen("tcp", ":"+port)
+	lis, err := net.Listen("tcp", northboundAddr)
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
@@ -1230,4 +1236,17 @@ func subscribeBeacons(fc *failoverConn, bs *burst.Sender, keypair *crypto.Keypai
 		cancel()
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+// northboundListenAddress is the address the front door listens on. An empty setting keeps every interface; any
+// other value has to be an IP address (no host name, no port, no spaces), so a typo refuses the start instead of
+// widening the listener.
+func northboundListenAddress(addr, port string) (string, error) {
+	if addr == "" {
+		return ":" + port, nil
+	}
+	if net.ParseIP(addr) == nil {
+		return "", fmt.Errorf("PAIL_NORTHBOUND_ADDR: %q is not an IP address", addr)
+	}
+	return net.JoinHostPort(addr, port), nil
 }

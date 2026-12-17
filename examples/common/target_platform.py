@@ -6,13 +6,31 @@ import struct
 ARCHITECTURES = ('arm64', 'amd64')
 # Image roles. This file stays importable on its own (a guide step reads a tag with nothing else on the path), so the
 # role table lives here and ros_distro.py reads it. The distribution belongs to a gate ROLE: every bundle carries the
-# Humble gate; the amd64 bundle can also carry the Jazzy gate, as one optional image archive.
+# Humble gate; the amd64 bundle can also carry the Jazzy gate and the arm64 bundle the Lyrical gate (0.2.9), each as
+# one optional image archive.
 BASE_ROLES = ('issuer', 'microduck', 'tb3_gate')
-GATE_ROLES = {'humble': 'tb3_gate', 'jazzy': 'tb3_gate_jazzy'}
-GATE_ARCHITECTURES = {'humble': ('arm64', 'amd64'), 'jazzy': ('amd64',)}
-OPTIONAL_ROLES = ('tb3_gate_jazzy',)
+GATE_ROLES = {'humble': 'tb3_gate', 'jazzy': 'tb3_gate_jazzy', 'lyrical': 'tb3_gate_lyrical'}
+GATE_ARCHITECTURES = {'humble': ('arm64', 'amd64'), 'jazzy': ('amd64',), 'lyrical': ('arm64',)}
+OPTIONAL_ROLES = ('tb3_gate_jazzy', 'tb3_gate_lyrical')
 # optional image role -> (artifact key, file name). Written out so that the name a recipient sees can be searched for.
-OPTIONAL_ARCHIVES = {'tb3_gate_jazzy': ('gate_jazzy', 'PAIL-Core-Gate-Jazzy-{version}-{platform}-image.tar')}
+OPTIONAL_ARCHIVES = {'tb3_gate_jazzy': ('gate_jazzy', 'PAIL-Core-Gate-Jazzy-{version}-{platform}-image.tar'),
+                     'tb3_gate_lyrical': ('gate_lyrical', 'PAIL-Core-Gate-Lyrical-{version}-{platform}-image.tar')}
+# optional image role -> what the archive holds and who needs it. The one place these sentences are written: the
+# loader (load), the diagnosis (doctor) and the release page (release, release_need) print the role's own.
+OPTIONAL_PURPOSE = {
+    'tb3_gate_jazzy': {
+        'load': 'It holds the ROS 2 Jazzy gate image, which only an Isaac Sim 6.2.0 profile needs; fetch it and run load again to use that profile.',
+        'doctor': 'only an Isaac Sim 6.2.0 (ROS 2 Jazzy) profile needs it',
+        'release': 'the ROS 2 Jazzy gate image for the Isaac Sim 6.2.0 example',
+        'release_need': 'A TurtleBot3 evaluation does not need it; an Isaac Sim 6.2.0 (Jazzy) profile needs it.'},
+    'tb3_gate_lyrical': {
+        'load': 'It holds the ROS 2 Lyrical gate image for Ubuntu 26.04, which is needed only to try the experimental dual-signature '
+                'verification (examples/pqc) or to integrate on Ubuntu 26.04; fetch it and run load again to use it.',
+        'doctor': 'it is needed only to try the experimental dual-signature verification (examples/pqc) or to integrate on Ubuntu 26.04 (ROS 2 Lyrical)',
+        'release': 'the ROS 2 Lyrical gate image for Ubuntu 26.04',
+        'release_need': 'The evaluations of this bundle do not need it; it is needed only to try the experimental dual-signature '
+                        'verification (examples/pqc) or to integrate on Ubuntu 26.04 (ROS 2 Lyrical).'},
+}
 
 
 def architecture(value):

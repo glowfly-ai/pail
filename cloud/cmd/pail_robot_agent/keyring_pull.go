@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/glowfly/pail/services/internal/crypto"
 	"github.com/glowfly/pail/services/internal/deploysec"
@@ -43,16 +44,22 @@ import (
 // replace garbage. Rollback protection across gate restarts is enforced by
 // the gate's own persisted state file; this check protects the placement.
 func applyBundle(fetched []byte, rootPub ed25519.PublicKey, destPath string) (bool, error) {
-	p, _, err := crypto.VerifyBundle(fetched, rootPub)
+	p, _, err := crypto.InspectTrustBundle(fetched, rootPub)
 	if err != nil {
 		return false, fmt.Errorf("pulled bundle rejected: %w", err)
+	}
+	if (p.PolicyGeneration > 0) != (os.Getenv("PAIL_ROOT_PQ_PUBKEY_FILE") != "") {
+		return false, fmt.Errorf("pulled bundle schema does not match local root configuration")
 	}
 	if now := time.Now().Unix(); now >= p.ExpiresAtUnix {
 		return false, fmt.Errorf("pulled bundle rejected: expired (now=%d >= expires_at=%d)", now, p.ExpiresAtUnix)
 	}
 	var cur uint64
 	if existing, err := os.ReadFile(destPath); err == nil {
-		if cp, _, err := crypto.VerifyBundle(existing, rootPub); err == nil {
+		if cp, _, err := crypto.InspectTrustBundle(existing, rootPub); err == nil {
+			if cp.PolicyGeneration > p.PolicyGeneration {
+				return false, fmt.Errorf("pulled bundle policy rollback")
+			}
 			cur = cp.BundleVersion
 		}
 	}
@@ -234,17 +241,43 @@ func (k *keyringPuller) run() {
 	}
 }
 
+// logReasonMax bounds what a refusal may add to one log line.
+const logReasonMax = 200
+
+// logReason renders a refusal for the log. Its text can come from outside the robot (a pulled
+// bundle is inspected before any signature is checked, and a fetch error carries the other
+// end's message), so it is quoted, which keeps line breaks and control characters from
+// starting a log line of their own, and it is cut at a character after logReasonMax bytes,
+// with the full length stated.
+func logReason(err error) string {
+	text := err.Error()
+	var shown strings.Builder
+	for i := 0; i < len(text); {
+		// One character, or one byte that is not UTF-8 (width 1): strconv.Quote shows such a
+		// byte as \xNN and a printable character, U+FFFD included, as it is.
+		_, width := utf8.DecodeRuneInString(text[i:])
+		q := strconv.Quote(text[i : i+width])
+		q = q[1 : len(q)-1]
+		i += width
+		if shown.Len()+len(q) > logReasonMax {
+			return fmt.Sprintf("\"%s\"… (%d bytes in all)", shown.String(), len(text))
+		}
+		shown.WriteString(q)
+	}
+	return "\"" + shown.String() + "\""
+}
+
 func (k *keyringPuller) pullOnce() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	resp, err := k.client.GetKeyringBundle(ctx, &agentpb.GetKeyringBundleRequest{RobotId: k.robotID})
 	cancel()
 	if err != nil {
-		log.Printf("keyring pull: fetch failed: %v", err)
+		log.Printf("keyring pull: fetch failed: %s", logReason(err))
 		return
 	}
 	placed, err := applyBundle(resp.GetBundle(), k.rootPub, k.destPath)
 	if err != nil {
-		log.Printf("keyring pull: %v — keeping existing keyring", err)
+		log.Printf("keyring pull: %s — keeping existing keyring", logReason(err))
 		return
 	}
 	if !placed {
@@ -253,7 +286,7 @@ func (k *keyringPuller) pullOnce() {
 	// The gate takes the placed bundle up by itself. Confirm it: until the gate's floor
 	// reaches the placed version, "placed" is not "in force".
 	placedVersion := uint64(0)
-	if p, _, err := crypto.VerifyBundle(resp.GetBundle(), k.rootPub); err == nil {
+	if p, _, err := crypto.InspectTrustBundle(resp.GetBundle(), k.rootPub); err == nil {
 		placedVersion = p.BundleVersion
 	}
 	seen, seenErr := k.confirmApplied(placedVersion)

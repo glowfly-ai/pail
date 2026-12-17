@@ -5,8 +5,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -14,6 +17,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/glowfly/pail/services/internal/dualrecord"
 	"io"
 	"os"
 	"path/filepath"
@@ -99,6 +103,8 @@ func main() {
 		structOnly = flag.Bool("structure-only", false, "with --check-chain and no key: check hash linkage only; the result is UNAUTHENTICATED")
 		expectHead = flag.String("expect-head", "", "with --check-chain: a record hash (64 hex) the journal must contain, held outside the journal; detects truncation")
 	)
+	pqText := flag.String("pq-pubkey", "", "trusted ML-DSA-65 SPKI base64")
+	proofs := flag.String("pq-proofs", "", "detached bb_seal JSON for a legacy journal")
 	flag.Parse()
 
 	if !*checkChain && *findToken == "" && !*retention {
@@ -123,6 +129,22 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pubkey: %v\n", err)
 		os.Exit(2)
+	}
+	var pq *mldsa.PublicKey
+	if *pqText != "" || *proofs != "" {
+		der, e := base64.StdEncoding.DecodeString(*pqText)
+		key, parseErr := x509.ParsePKIXPublicKey(der)
+		pq, _ = key.(*mldsa.PublicKey)
+		if e != nil || parseErr != nil || pq == nil || pq.Parameters() != mldsa.MLDSA65() || !*checkChain || pub == nil || *structOnly || *allowTail {
+			finding("invalid dual verification configuration")
+		}
+		if *proofs != "" {
+			b, e := os.ReadFile(*proofs)
+			var seal dualrecord.JournalSeal
+			if e != nil || json.Unmarshal(b, &seal) != nil || seal.Verify(*dir, pub, pq) != nil {
+				finding("invalid detached journal proof")
+			}
+		}
 	}
 	// [SEC-H07] Decide what this run is able to claim before reading anything.
 	var (
@@ -228,7 +250,23 @@ func main() {
 
 			prevExpected := sha256.Sum256(header) // header participates in the chain
 			ckpts := 0
-			for _, r := range records {
+			v3 := binary.LittleEndian.Uint32(header[4:8]) == 3
+			inline := pq != nil && *proofs == ""
+			if v3 && !*structOnly && !inline {
+				finding("v3 requires inline PQ verification")
+			}
+			for i, r := range records {
+				if inline && r.recType == blackbox.RecordCheckpoint {
+					finding("legacy checkpoint under dual policy")
+				}
+				if inline && r.recType == blackbox.RecordCheckpointV2 && (i+1 == len(records) || records[i+1].recType != blackbox.RecordCheckpointPQ) {
+					finding("missing type 33")
+				}
+				if r.recType == blackbox.RecordCheckpointPQ && !*structOnly {
+					if !inline || i == 0 || records[i-1].recType != blackbox.RecordCheckpointV2 || !validPQ(pub, pq, records[i-1].payload, r.payload) {
+						finding("invalid type 33 signature or position")
+					}
+				}
 				if r.prevHash != prevExpected {
 					fmt.Fprintf(os.Stderr, "FAIL: %s record[%d] offset=%d: prev_hash mismatch\n  got : %s\n  want: %s\n",
 						name, r.idx, r.offset, hex.EncodeToString(r.prevHash[:]), hex.EncodeToString(prevExpected[:]))
@@ -246,6 +284,9 @@ func main() {
 					os.Exit(1)
 				}
 				cov.record()
+				if inline && r.recType == blackbox.RecordCheckpointPQ {
+					cov.checkpoint(name, r.idx)
+				}
 				if haveHead && headAt == "" && r.thisHash == wantHead {
 					headAt = fmt.Sprintf("%s record[%d]", name, r.idx)
 				}
@@ -452,7 +493,7 @@ func readSegment(path string) (seq uint64, header []byte, records []record, err 
 	if string(header[0:4]) != segMagic {
 		return 0, nil, nil, fmt.Errorf("bad segment magic %q", header[0:4])
 	}
-	if v := binary.LittleEndian.Uint32(header[4:8]); v != segVersion {
+	if v := binary.LittleEndian.Uint32(header[4:8]); v != segVersion && v != 3 {
 		return 0, nil, nil, fmt.Errorf("unsupported segment version=%d", v)
 	}
 	seq = binary.LittleEndian.Uint64(header[8:16])
@@ -519,4 +560,13 @@ func tokenHashFromPayload(payload []byte) string {
 		}
 	}
 	return ""
+}
+
+func finding(reason string) { fmt.Fprintln(os.Stderr, "FINDING:", reason); os.Exit(1) }
+func validPQ(p ed25519.PublicKey, q *mldsa.PublicKey, b, z []byte) bool {
+	if len(z) < 121 || len(b) != 112 || !bytes.Equal(z[:112], b) || binary.BigEndian.Uint64(z[112:120]) == 0 || z[120] == 0 {
+		return false
+	}
+	off := 121 + int(z[120])
+	return len(z) == off+3309 && dualrecord.VerifyCheckpoint(p, q, b, z[off:])
 }

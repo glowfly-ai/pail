@@ -333,6 +333,23 @@ as `--expected-fingerprint`; a key that differs is refused. A new key is announc
 here and in the release that introduces it, with the manifests of that release
 signed by the old key as well.
 
-## 7. Acknowledgements
+## 7. Package repository key
+
+The index of the PAIL Debian package repository (`dists/<codename>/InRelease` and
+`Release.gpg`) is signed with a repository key that is used for nothing else:
+
+    OpenPGP Ed25519, fingerprint CF11 C04F F30D 18E5 E9EF  CFA0 0621 96EE 6B4C EEF2,
+    created 2026-12-12, expires 2028-12-11
+
+The offline repository bundle of a release carries this key as
+`pail-archive-keyring.gpg`. The install guide (`docs/INSTALL_APT.md`) adds it to apt
+only after the manifest of the bundle has passed the release key check of section 6,
+so a robot that follows the guide trusts the repository key through the release key.
+No online package repository is provided.
+
+A new repository key is announced here and in the release that introduces it, before
+this one expires.
+
+## 8. Acknowledgements
 
 Reporters who asked to be named after a fix are listed here. None yet.

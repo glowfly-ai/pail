@@ -501,6 +501,46 @@ int runInterop(const std::string &dir) {
 
 }  // namespace
 
+// The gate's start-up judgment of the same floor, made before any ROS participant
+// exists: a secured participant on a clock behind its certificates aborts inside
+// the middleware before the node's own floor check can refuse with 78. Only a
+// definite rewind on the bundle trust path refuses here; every other outcome is
+// left to the node's own check.
+void testWallFloorAtStart() {
+  using pail_pep_gate::PersistWallFloor;
+  using pail_pep_gate::WallFloorRewoundAtStart;
+  const auto dir = tempDir();
+  const std::string state = dir + "/keyring_state.json";
+  const std::string legacy = dir + "/keyring.json";
+  setenv("PAIL_KEYRING_STATE", state.c_str(), 1);
+  unsetenv("PAIL_KEYRING_MODE");
+
+  CHECK(!WallFloorRewoundAtStart(legacy, 12345), "no state file: not a rewind");
+  writeFile(state, "{\n  \"last_version\": 3\n}\n");
+  CHECK(!WallFloorRewoundAtStart(legacy, 12345), "version-only state file: not a rewind");
+  CHECK(PersistWallFloor(state, 100000), "persist must succeed");
+  CHECK(!WallFloorRewoundAtStart(legacy, 100000), "boot == floor: not a rewind");
+  CHECK(!WallFloorRewoundAtStart(legacy, 100001), "boot after floor: not a rewind");
+  CHECK(WallFloorRewoundAtStart(legacy, 99999), "default mode, boot behind floor: rewind");
+  setenv("PAIL_KEYRING_MODE", "bundle", 1);
+  CHECK(WallFloorRewoundAtStart(legacy, 99999), "bundle mode, boot behind floor: rewind");
+  setenv("PAIL_KEYRING_MODE", "unsigned-dev", 1);
+  CHECK(!WallFloorRewoundAtStart(legacy, 99999), "unsigned-dev has no floor");
+  setenv("PAIL_KEYRING_MODE", "no-such-mode", 1);
+  CHECK(!WallFloorRewoundAtStart(legacy, 99999), "an unknown mode is the node's refusal, not this one");
+  unsetenv("PAIL_KEYRING_MODE");
+  writeFile(state, "junk with a \"wall_ms0\" and no value");
+  CHECK(!WallFloorRewoundAtStart(legacy, 99999), "an unreadable floor is left to the node's check");
+  // the state path follows PAIL_KEYRING_STATE, as the node's own check does
+  CHECK(PersistWallFloor(dir + "/other_state.json", 100000), "persist must succeed");
+  setenv("PAIL_KEYRING_STATE", (dir + "/other_state.json").c_str(), 1);
+  CHECK(WallFloorRewoundAtStart(legacy, 99999), "the floor is read from PAIL_KEYRING_STATE");
+  unsetenv("PAIL_KEYRING_STATE");
+}
+
+// The wall-clock floor cases (test/test_wall_floor.cpp), run here under this test name.
+int pail_wall_floor_cases();
+
 int main(int argc, char **argv) {
   if (sodium_init() < 0) {
     std::fprintf(stderr, "sodium_init failed\n");
@@ -520,7 +560,9 @@ int main(int argc, char **argv) {
   testOperatorRoleNotTrustAnchor();
   testCorruptStateRejected();
   testWallFloor();
+  testWallFloorAtStart();
   testSelector();
+  g_failures += pail_wall_floor_cases();
 
   if (g_failures > 0) {
     std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);

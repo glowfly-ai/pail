@@ -33,6 +33,9 @@
 // (redundancy loss, no log). Only this one header is imported; no token or
 // crypto logic crosses the package boundary.
 #include "pail_gate/wall_clock.hpp"
+// The wall-clock floor in the keyring state file, judged with the gate's own code
+// (libpail_gate src/wall_floor.cpp) before the participant exists.
+#include "pail_gate/wall_floor.hpp"
 #include "pail_pep_gate/latency_trace.hpp"
 
 using namespace std::chrono_literals;
@@ -330,6 +333,20 @@ int main(int argc, char **argv) {
   // SD3 (§3): the shell preflight is skipped whenever the entrypoint is replaced,
   // so S0~S3 are decided here, before any ROS participant is created.
   pail_deploy_guard::EnforceDeployGuard("motion_bridge", argc, argv);
+  // The wall-clock floor, judged before the participant exists: with SROS2 on, a
+  // clock behind the security certificates aborts inside the middleware while the
+  // participant is being created (measured: SIGABRT and a restart every 5 seconds).
+  // The gate makes the same judgment with the same code; the state file is the one
+  // PAIL_KEYRING_STATE names, as for the gate.
+  if (pail_pep_gate::WallFloorRewoundAtStart("/etc/pail/keys/keyring.json",
+                                             pail_pep_gate::WallNowMs())) {
+    std::fprintf(stderr,
+                 "PAIL PREFLIGHT FAIL: ERR_CLOCK_DRIFT boot wall clock is behind the "
+                 "persisted floor (%s) — refusing to start on a rewound clock\n",
+                 pail_pep_gate::KeyringStatePathFromEnv("/etc/pail/keys/keyring.json").c_str());
+    std::fflush(stderr);
+    return pail_deploy_guard::kExitConfig;
+  }
   rclcpp::init(argc, argv);
   // See pep_gate_node.cpp: a constructor-time configuration refusal exits 78 here.
   try {

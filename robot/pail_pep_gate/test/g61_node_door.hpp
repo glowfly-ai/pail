@@ -26,6 +26,8 @@ struct G61NodeView {
 struct G61Probe {
   static void command(PepGateNode &n, const geometry_msgs::msg::Twist::SharedPtr &m) { n.on_cmd_vel(m); }
   static void step_timer(PepGateNode &n) { n.on_step_timer(); }
+  // The robot's own report that the active step is done, as the /pail/step_complete subscription delivers it.
+  static void step_complete(PepGateNode &n, const pail_msgs::msg::StepComplete::SharedPtr &m) { n.on_step_complete(m); }
   static void recheck(PepGateNode &n) { n.on_permit_recheck(); }
   // One run of the background fetch timer's body.
   static void fetch_tick(PepGateNode &n) {

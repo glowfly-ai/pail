@@ -20,27 +20,44 @@ find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(pail_msgs REQUIRED)
 find_package(pail_deploy_guard REQUIRED)
-find_package(pail_pep_gate REQUIRED)  # DC-8: wall_clock.hpp (shared judgment clock)
+find_package(pail_gate REQUIRED)      # DC-8: wall_clock.hpp (shared judgment clock), target pail_gate::headers
+find_package(pail_pep_gate REQUIRED)  # G61: latency_trace.hpp
 
 add_executable(motion_bridge_node src/motion_bridge_node.cpp)
-ament_target_dependencies(motion_bridge_node rclcpp geometry_msgs pail_msgs pail_deploy_guard pail_pep_gate)
+# Lyrical removed ament_target_dependencies. Keep the legacy path when available.
+function(pail_link_ros target)
+  if(COMMAND ament_target_dependencies)
+    ament_target_dependencies(${target} rclcpp geometry_msgs pail_msgs pail_deploy_guard pail_pep_gate)
+  else()
+    target_include_directories(${target} PRIVATE ${pail_deploy_guard_INCLUDE_DIRS} ${pail_pep_gate_INCLUDE_DIRS})
+    target_link_libraries(${target} rclcpp::rclcpp ${geometry_msgs_TARGETS} ${pail_msgs_TARGETS})
+  endif()
+endfunction()
+
+pail_link_ros(motion_bridge_node)
+# The wall-clock floor (the same code the gate judges with): main() refuses a rewound clock
+# before the participant exists. No libsodium or protobuf comes with it.
+target_link_libraries(motion_bridge_node pail_gate::headers pail_gate::wall_floor)
 
 # TB-7 : deadman wiring battery. The test TU #includes
 # motion_bridge_node.cpp with main() compiled out (PAIL_MOTION_BRIDGE_UNDER_TEST).
 if(BUILD_TESTING)
   add_executable(test_elapsed_deadman test/test_elapsed_deadman.cpp)
   target_compile_features(test_elapsed_deadman PRIVATE cxx_std_17)
-  ament_target_dependencies(test_elapsed_deadman rclcpp geometry_msgs pail_msgs pail_deploy_guard pail_pep_gate)
+  pail_link_ros(test_elapsed_deadman)
+  target_link_libraries(test_elapsed_deadman pail_gate::headers)
   add_test(NAME elapsed_deadman COMMAND test_elapsed_deadman)
   set_tests_properties(elapsed_deadman PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=45")
   # P37-L2 (preview.38): HOLD/RESUME diagnostics — gap, sequence-gap kinds, nonzero publish counter, rate cap.
   add_executable(test_hold_resume_diagnostics test/test_hold_resume_diagnostics.cpp)
   target_compile_features(test_hold_resume_diagnostics PRIVATE cxx_std_17)
-  ament_target_dependencies(test_hold_resume_diagnostics rclcpp geometry_msgs pail_msgs pail_deploy_guard pail_pep_gate)
+  pail_link_ros(test_hold_resume_diagnostics)
+  target_link_libraries(test_hold_resume_diagnostics pail_gate::headers)
   add_test(NAME hold_resume_diagnostics COMMAND test_hold_resume_diagnostics)
   set_tests_properties(hold_resume_diagnostics PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=46")
   add_executable(test_deadman test/test_deadman.cpp)
-  ament_target_dependencies(test_deadman rclcpp geometry_msgs pail_msgs pail_deploy_guard pail_pep_gate)
+  pail_link_ros(test_deadman)
+  target_link_libraries(test_deadman pail_gate::headers)
   add_test(NAME deadman COMMAND test_deadman)
   # Own DDS domain: the pep_gate batteries publish /pail/permit, which this
   # battery's bridge subscribes to — parallel runs must not cross-talk.
@@ -48,5 +65,7 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS motion_bridge_node DESTINATION lib/${PROJECT_NAME})
+# The start script: checks the configuration, then starts the node beside it.
+install(PROGRAMS scripts/motion_bridge_entrypoint.sh DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

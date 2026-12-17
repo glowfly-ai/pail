@@ -81,6 +81,7 @@ type entry struct {
 // 1:N (one robot, several fingerprints) stays legal — that is the rotation
 // window (§2.1 DC-3).
 type Registry struct {
+	profiles      map[string]string
 	loadedDigest  string
 	byFingerprint map[string]entry
 }
@@ -91,6 +92,7 @@ type registryFile struct {
 }
 
 type registryRobot struct {
+	Profile      string   `yaml:"signature_profile"`
 	RobotID      string   `yaml:"robot_id"`
 	Role         string   `yaml:"role"`
 	Fingerprints []string `yaml:"fingerprints"`
@@ -123,8 +125,8 @@ func Parse(raw []byte) (*Registry, error) {
 	if err := yaml.Unmarshal(raw, &v); err != nil {
 		return nil, fmt.Errorf("robot registry: RG-4: %w", err)
 	}
-	if v.Version != 1 {
-		return nil, fmt.Errorf("robot registry: RG-4: unsupported version %d (want 1)", v.Version)
+	if v.Version != 1 && v.Version != 2 {
+		return nil, fmt.Errorf("robot registry: RG-4: unsupported version %d (want 1 or 2)", v.Version)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
@@ -135,11 +137,24 @@ func Parse(raw []byte) (*Registry, error) {
 	if len(f.Robots) == 0 {
 		return nil, fmt.Errorf("robot registry: RG-4: no robots declared — an empty registry makes every call unbound")
 	}
-	r := &Registry{byFingerprint: map[string]entry{}}
+	r := &Registry{profiles: map[string]string{}, byFingerprint: map[string]entry{}}
 	for _, robot := range f.Robots {
 		if robot.RobotID == "" {
 			return nil, fmt.Errorf("robot registry: RG-4: entry with empty robot_id")
 		}
+		if robot.Profile != "" && f.Version == 1 {
+			return nil, fmt.Errorf("RG-4: signature_profile requires version 2")
+		}
+		if robot.Profile == "" {
+			robot.Profile = "ed25519"
+		}
+		if robot.Profile != "dual" && robot.Profile != "ed25519" {
+			return nil, fmt.Errorf("RG-4: invalid signature_profile")
+		}
+		if old, ok := r.profiles[robot.RobotID]; ok && old != robot.Profile {
+			return nil, fmt.Errorf("RG-4: conflicting signature profiles")
+		}
+		r.profiles[robot.RobotID] = robot.Profile
 		role := Role(robot.Role)
 		if role != RoleRobot && role != RoleOrchestrator {
 			return nil, fmt.Errorf("robot registry: RG-3: robot_id %q has unknown role %q", robot.RobotID, robot.Role)
@@ -236,4 +251,23 @@ func (r *Registry) IsRobot(fingerprint string) bool {
 	}
 	e, ok := r.byFingerprint[fingerprint]
 	return ok && e.role == RoleRobot
+}
+
+func (r *Registry) SignatureProfile(id string) string { return r.profiles[id] }
+func (r *Registry) HasDual() bool {
+	if r != nil {
+		for _, v := range r.profiles {
+			if v == "dual" {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (r *Registry) ProfileForPeer(fp string) string {
+	e, ok := r.byFingerprint[fp]
+	if !ok || e.role != RoleRobot {
+		return ""
+	}
+	return r.profiles[e.robotID]
 }

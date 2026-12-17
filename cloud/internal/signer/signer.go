@@ -16,9 +16,16 @@ import (
 	devcrypto "github.com/glowfly/pail/services/internal/crypto"
 )
 
-type Signer interface {
+// MessageSigner signs exact bytes without exposing the key representation.
+// Callers must supply a signer matching their record format.
+type MessageSigner interface {
 	Sign(msg []byte) ([]byte, error)
 	KeyID() string
+}
+
+// Signer preserves the existing Ed25519 public-key API.
+type Signer interface {
+	MessageSigner
 	Public() ed25519.PublicKey
 }
 

@@ -54,8 +54,8 @@ func TestGCTR05_RecordTypesFrozen(t *testing.T) {
 		byNum[uint32(num)] = name
 	}
 	// 2026-09-04 AL-2(implementation contract D5): 12 RecordContextSealed · 13 RecordPlanRejected. 19 → 21.
-	if len(scanned) != 23 {
-		t.Fatalf("records.go 스캔 %d종 — 23종이어야 한다 (기존 21종 + core operation 100 + core report 101)", len(scanned))
+	if len(scanned) != 24 {
+		t.Fatalf("records.go 스캔 %d종 — 24종이어야 한다 (기존 23종 + RecordCheckpointPQ 33)", len(scanned))
 	}
 
 	// ② 컴파일된 상수 대조 — 스캔 정규식의 오독 방지.
@@ -71,6 +71,7 @@ func TestGCTR05_RecordTypesFrozen(t *testing.T) {
 		"RecordCheckpoint":        blackbox.RecordCheckpoint,
 		"RecordCheckpointV2":      blackbox.RecordCheckpointV2,
 		"RecordRecoveryTruncate":  blackbox.RecordRecoveryTruncate,
+		"RecordCheckpointPQ":      blackbox.RecordCheckpointPQ,
 		"RecordSafeStop":          blackbox.RecordSafeStop,
 		"RecordOperatorEvent":     blackbox.RecordOperatorEvent,
 		"RecordGraphMutation":     blackbox.RecordGraphMutation,

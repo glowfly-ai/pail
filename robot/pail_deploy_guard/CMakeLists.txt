@@ -9,6 +9,9 @@ find_package(ament_cmake_python REQUIRED)
 # Deployment guards are header-only; the optional Linux status transport
 # additionally requires libsodium, but does not verify authorization tokens.
 install(DIRECTORY include/ DESTINATION include)
+# The start-up check and the key-mode predicate the start scripts of the gate and the bridge load.
+install(PROGRAMS scripts/_pail_preflight.sh DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/_keymode.sh DESTINATION lib/${PROJECT_NAME})
 ament_export_include_directories(include)
 
 # Python twin for rclpy consumers (perception).

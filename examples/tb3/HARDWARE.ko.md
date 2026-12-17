@@ -9,9 +9,9 @@
   준비되면 다른 터미널에서 `evaluation.py stop-tb3 --state /tmp/hw-state`로 정지합니다
   (각 명령 앞에 `python3`). 설정은 `/tmp/hw-state/runtime/config`에 있습니다.
 - 아래 명령은 `pail-core`의 쓰기 가능한 작업 사본에서 실행합니다. Issuer 소스는 필요 없습니다.
-- 운영 PC는 `pail/issuer-eval:0.2.8`, 로봇 agent는 공개
-  `pail/core-microduck:0.2.8`, 게이트 기준 이미지는
-  `pail/core-tb3-gate:0.2.8`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
+- 운영 PC는 `pail/issuer-eval:0.2.10`, 로봇 agent는 공개
+  `pail/core-microduck:0.2.10`, 게이트 기준 이미지는
+  `pail/core-tb3-gate:0.2.10`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
   잠금 이미지 ID를 확인하고 이 게이트 기준 이미지에 vendor 드라이버를 추가합니다.
 - Mac/Linux 호스트에서 공개 네이티브 도구를 빌드합니다(Go 1.27.2+와 의존성 캐시 또는
   인터넷이 필요합니다; 임시 패키지는 자동 제거됩니다):
@@ -66,9 +66,9 @@ English (canonical): [`HARDWARE.md`](HARDWARE.md)
 - 벤더 드라이버 이미지: 운영자 PC 에서 그 게이트 이미지 위에 빌드해 로봇에 싣는다:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.8 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.10 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.8 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.10 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `ros-humble-turtlebot3-bringup`
@@ -144,7 +144,7 @@ ssh <user>@<robot> 'mkdir -p pail-hw/control && echo "{\"seq\": 0, \"instruction
 echo raised > pail-hw/control/hardware_confirmed          # 운영자의 진술, 운영자가 쓴다
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.8 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.10 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # 첫 기동 전에 한 번: 게이트의 판 바닥값(production 프로파일, 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -186,7 +186,7 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT 줄: �
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.8 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.10 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```
@@ -308,7 +308,7 @@ SROS2 Enforce, mTLS on, 이 꾸러미의 게이트 이미지 위에 `hardware/Do
 
 **이 실행들의 조회 방식.** 이 절의 실행은 모두 게이트가 명령마다 허가증을 조회하는 방식으로 돌았다. 0.2.8 전에는
 그 방식뿐이었다. 0.2.8부터 토큰 서비스가 있는 게이트는 기본으로 명령 경로 밖에서 허가증을 조회한다
-(`CHANGELOG.md`, 0.2.8). 그 기본 방식은 이 하드웨어에서 실행하지 않았다. 위 수치를 잰 방식으로 이 안내서를
+(0.2.8 릴리스의 `CHANGELOG.md`). 그 기본 방식은 이 하드웨어에서 실행하지 않았다. 위 수치를 잰 방식으로 이 안내서를
 실행하려면 리그를 `PAIL_HW_TOKEN_FETCH_MODE=per_command`로 시작한다(`start_demo_rig.sh`가 이 값을 게이트에
 `PAIL_TOKEN_FETCH_MODE`로 넘기고 `restart-gate`를 위해 기록해 둔다). 게이트의 기동 줄
 `PAIL_GATE_TOKEN_FETCH mode=…`가 적용된 방식을 보여 준다.

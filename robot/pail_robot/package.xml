@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pail_robot</name>
+  <version>0.2.10</version>
+  <description>PAIL robot bundle: one launch file that starts the gate and the motion bridge through their guarded start scripts</description>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>pail_pep_gate</exec_depend>
+  <exec_depend>pail_motion_bridge</exec_depend>
+  <exec_depend>pail_msgs</exec_depend>
+  <exec_depend>pail_deploy_guard</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -157,6 +157,10 @@ pail_gate_t *pail_gate_new(const uint8_t *in, size_t in_len, char **err) {
   const std::string legacy = cfg.keyring_path().empty() ? "/etc/pail/keys/keyring.json" : cfg.keyring_path();
   pail_pep_gate::Keyring keyring = pail_pep_gate::LoadTrustedKeyring(legacy, &kr_mode, &kr_reason);
 
+  if (kr_reason == "ERR_DUAL_CONFIG") {
+    if (err) *err = DupString(kr_reason);
+    return nullptr;
+  }
   auto *h = new pail_gate;
   h->session = new GateSession(sc, policy, keyring);
   h->keyring_mode = kr_mode;
@@ -263,6 +267,10 @@ int pail_gate_info(pail_gate_t *h, uint8_t **out, size_t *out_len) {
   i.set_evidence_window_ms(p.evidence_window_ms);
   i.set_evidence_conf_threshold(p.evidence_conf_threshold);
   i.set_safety_exempt_in_progress_step(p.safety_exempt_in_progress_step);
+  const auto &trust = h->session->keyring();
+  i.set_bundle_schema(trust.bundle_schema);
+  i.set_policy_generation(trust.policy_generation);
+  i.set_dual_enabled(trust.bundle_schema == 2 || trust.source.dual.has_value());
   i.set_keys(static_cast<uint32_t>(h->session->keyring().pubkeys.size()));
   i.set_revoked_keys(static_cast<uint32_t>(h->session->keyring().revoked.size()));
   i.set_keyring_mode(h->keyring_mode);

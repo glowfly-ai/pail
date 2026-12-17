@@ -50,18 +50,23 @@ class NativeSample:
 def container_sample(container_id):
     """Read cgroup v2 inside one explicitly owned container; missing data stays missing."""
     result={'container_id':container_id,'status':'UNMEASURED','monotonic':time.monotonic()}
-    script='for f in cpu.max cpu.stat memory.max memory.current memory.peak memory.events; do echo "$f"; cat "/sys/fs/cgroup/$f" 2>/dev/null || exit 3; done'
+    # memory.stat is read for a trend value only (process memory); a kernel that does not give it leaves the value missing
+    script='for f in cpu.max cpu.stat memory.max memory.current memory.peak memory.events; do echo "$f"; cat "/sys/fs/cgroup/$f" 2>/dev/null || exit 3; done; echo memory.stat; cat /sys/fs/cgroup/memory.stat 2>/dev/null || true'
     try:
         p=subprocess.run(['docker','exec',container_id,'sh','-c',script],capture_output=True,text=True,timeout=5,check=True)
         names=('cpu.max','cpu.stat','memory.max','memory.current','memory.peak','memory.events');section=None;data={}
         for line in p.stdout.splitlines():
-            if line in names:section=line;data[section]=[]
+            if line in names or line=='memory.stat':section=line;data[section]=[]
             elif section:data[section].append(line)
-        if set(data)!=set(names):return result
+        if not set(names)<=set(data):return result
         cpu=dict(line.split() for line in data['cpu.stat']);mem=dict(line.split() for line in data['memory.events'])
         result.update(status='MEASURED',cpu_max=' '.join(data['cpu.max']),memory_max=' '.join(data['memory.max']),
                       memory_current=int(data['memory.current'][0]),memory_peak=int(data['memory.peak'][0]),
                       cpu_usage_usec=int(cpu['usage_usec']),nr_periods=int(cpu['nr_periods']),nr_throttled=int(cpu['nr_throttled']),
                       throttled_usec=int(cpu['throttled_usec']),oom=int(mem['oom']),oom_kill=int(mem['oom_kill']))
+        # Trend values, not limits: process memory (anon) and how often the memory limit was touched (events max).
+        stat=dict(line.split()[:2] for line in data.get('memory.stat',[]) if len(line.split())>=2)
+        if 'anon' in stat:result['memory_anon']=int(stat['anon'])
+        if 'max' in mem:result['memory_events_max']=int(mem['max'])
     except (OSError,ValueError,KeyError,IndexError,subprocess.SubprocessError):pass
     return result

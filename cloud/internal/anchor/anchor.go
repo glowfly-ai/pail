@@ -50,7 +50,8 @@ func anchorCanon(headHashHex string, segSeq, recCount uint64, unixMs int64) []by
 	return []byte(fmt.Sprintf(canon.AnchorV1+"%s:%d:%d:%d", headHashHex, segSeq, recCount, unixMs))
 }
 
-func BuildRecord(sg signer.Signer, robotID string, head [32]byte, segSeq, recCount uint64, unixMs int64) (Record, error) {
+// BuildRecord requires an Ed25519 signer for the legacy v1 wire format.
+func BuildRecord(sg signer.MessageSigner, robotID string, head [32]byte, segSeq, recCount uint64, unixMs int64) (Record, error) {
 	hh := hex.EncodeToString(head[:])
 	sig, err := sg.Sign(anchorCanon(hh, segSeq, recCount, unixMs))
 	if err != nil {
@@ -69,11 +70,17 @@ func BuildRecord(sg signer.Signer, robotID string, head [32]byte, segSeq, recCou
 
 // VerifyRecord lets an external auditor check an anchor signature.
 func VerifyRecord(pub ed25519.PublicKey, r Record) bool {
+	return verifyRecordWith(func(msg, sig []byte) bool {
+		return ed25519.Verify(pub, msg, sig)
+	}, r)
+}
+
+func verifyRecordWith(verify signer.MessageVerifier, r Record) bool {
 	sig, err := base64.StdEncoding.DecodeString(r.SigB64)
 	if err != nil {
 		return false
 	}
-	return ed25519.Verify(pub, anchorCanon(r.HeadHashHex, r.SegmentSeq, r.RecordCount, r.UnixMs), sig)
+	return verify.Verify(anchorCanon(r.HeadHashHex, r.SegmentSeq, r.RecordCount, r.UnixMs), sig)
 }
 
 // Snapshotter is implemented by blackbox.Writer.
@@ -83,7 +90,7 @@ type Snapshotter interface {
 
 type Agent struct {
 	Source   Snapshotter
-	Signer   signer.Signer
+	Signer   signer.MessageSigner
 	RobotID  string
 	Store    Store
 	QueueDir string

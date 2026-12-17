@@ -29,3 +29,4 @@
 # anchor 행은 현재 0 이다. 그 0 은 누락이 아니라 운영 앵커 로그가 아직 없다는 뜻이고,
 # 자리표시자를 한 줄 적어 채우는 것은 없는 것보다 나쁘다 — TRUST_ROOT.md §4.
 not-anchor	glowfly-anchor-log+7f93d626+AczZJ3Eob4eEopbRhtqoseh3r4Pc1cOdjAWw/Z6jF9X0	a75a53c4cb2c2c8ba052837aded1e3f1151df0f2b77dd706e61eed6ba8cffdd5	2026-08-30	-	BT-1b 동결 벡터를 여는 일회성 키. 개인 절반은 디스크에 쓰인 적이 없다
+not-anchor	test+508058a2+AQSwW6+phAw6mSMNna09n9iiJKQxBQqWnXVnlIORNuRm	b5db103acd0f6bde2ec71eef0b7f9c281b131a05f507f37a6f836d4a5f53a671	2026-12-15	-	Synthetic log key inside the test data of the offline evidence verifier (cloud/pkg/anchorverify/testdata). Its origin is "test"; it is the key of no operating log

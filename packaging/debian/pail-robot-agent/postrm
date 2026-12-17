@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# remove keeps the configuration and the state. purge deletes /etc/pail, a staging folder left by an interrupted
+# pail-setup install, /var/lib/pail and the boot link pail-setup made; the user pail is kept (Debian practice).
+set -e
+if [ "$1" = purge ]; then
+    rm -rf /etc/pail /etc/pail.staging /var/lib/pail
+    if [ -L /etc/systemd/system/multi-user.target.wants/pail.target ]; then
+        rm -f /etc/systemd/system/multi-user.target.wants/pail.target
+    fi
+fi
+if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

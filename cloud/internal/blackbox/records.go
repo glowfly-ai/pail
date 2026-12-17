@@ -14,6 +14,7 @@ const (
 // RecordType values for phase 1.
 // Keep stable (versioned) because they are written to disk.
 const (
+	RecordCheckpointPQ uint32 = 33
 	RecordTokenIssued  uint32 = 10
 	RecordPlanAccepted uint32 = 11
 	// AL-2 (implementation contract D5): RecordContextSealed journals the pass-through bytes'

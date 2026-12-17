@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# The three PAIL services. Enabling this target (pail-setup install) starts them at boot;
+# the services have no install section of their own.
+
+[Unit]
+Description=PAIL robot services
+Wants=pail-robot-agent.service pail-bridge.service pail-gate.service
+
+[Install]
+WantedBy=multi-user.target

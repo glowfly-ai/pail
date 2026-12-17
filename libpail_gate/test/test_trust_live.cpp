@@ -423,6 +423,121 @@ int runInterop(const std::string &dir) {
   return 0;
 }
 
+// Dual-signature pins on a live session (formerly the test_dual_session target; every case
+// and assertion kept, no CTest name of its own).
+// Public issuer fixtures under PAIL_DUAL_FIXTURE_DIR; no private issuer
+// key. An OFF build (DUAL_ENABLED 0) must refuse every token with ERR_DUAL_UNAVAILABLE once a
+// dual record is pinned; an ON build requires both signatures. Runs last: it sets the
+// keyring environment itself and clears it at the end.
+#ifndef DUAL_ENABLED
+#define DUAL_ENABLED 0
+#endif
+std::string dualFixture(const char *name, bool *ok) {
+  std::ifstream f(std::string(PAIL_DUAL_FIXTURE_DIR) + "/" + name, std::ios::binary);
+  *ok = static_cast<bool>(f);
+  return {std::istreambuf_iterator<char>(f), {}};
+}
+std::string dualB64(const std::string &s) {
+  std::string out(sodium_base64_ENCODED_LEN(s.size(), sodium_base64_VARIANT_ORIGINAL), '\0');
+  sodium_bin2base64(out.data(), out.size(), reinterpret_cast<const unsigned char *>(s.data()),
+                    s.size(), sodium_base64_VARIANT_ORIGINAL);
+  out.pop_back();
+  return out;
+}
+void tDual() {
+  bool f1 = false, f2 = false, f3 = false, f4 = false;
+  const std::string ed = dualFixture("ed.raw", &f1), legacy = dualFixture("legacy.pb", &f2),
+                    dual = dualFixture("dual.pb", &f3), ml = dualFixture("ml.der", &f4);
+  H02_ROW("DUAL_fixtures_read", f1 && f2 && f3 && f4, PAIL_DUAL_FIXTURE_DIR);
+  if (!(f1 && f2 && f3 && f4)) return;
+  char tmp[] = "/tmp/dual-session-XXXXXX";
+  const bool made = mkdtemp(tmp) != nullptr;
+  H02_ROW("DUAL_tempdir", made, "mkdtemp");
+  if (!made) return;
+  const std::string dir(tmp), file = dir + "/pins", bundle = dir + "/bundle";
+  unsigned char pk[32], sk[64];
+  crypto_sign_keypair(pk, sk);
+  std::ofstream(dir + "/root") << dualB64({reinterpret_cast<char *>(pk), 32});
+  setenv("PAIL_PROFILE", "dev", 1);
+  setenv("PAIL_KEYRING_MODE", "bundle", 1);
+  setenv("PAIL_KEYRING_STATE", (dir + "/state").c_str(), 1);
+  setenv("PAIL_ROOT_PUBKEY_FILE", (dir + "/root").c_str(), 1);
+  setenv("PAIL_KEYRING_BUNDLE", bundle.c_str(), 1);
+  unsetenv("PAIL_DUAL_TRUST_FILE");
+  auto place = [&](int version, const std::string &key) {
+    auto now = std::time(nullptr);
+    std::string payload = "{\"bundle_version\":" + std::to_string(version) +
+      ",\"issued_at_unix\":" + std::to_string(now) + ",\"expires_at_unix\":" + std::to_string(now + 3600) +
+      ",\"keys\":[{\"key_id\":\"test-key-1\",\"role\":\"issuer\",\"ed25519_public_key_base64\":\"" + dualB64(key) + "\"}]}";
+    unsigned char sig[64];
+    crypto_sign_detached(sig, nullptr, reinterpret_cast<const unsigned char *>(payload.data()), payload.size(), sk);
+    std::ofstream(bundle + ".new") << "{\"schema_version\":1,\"root_key_id\":\"root-1\",\"payload_b64\":\""
+      << dualB64(payload) << "\",\"root_sig_b64\":\"" << dualB64({reinterpret_cast<char *>(sig), 64}) << "\"}";
+    std::rename((bundle + ".new").c_str(), bundle.c_str());
+  };
+  place(1, ed);
+  std::string why, mode;
+  auto load = [&] { return LoadTrustedKeyring(dir + "/legacy", &mode, &why); };
+  SessionConfig cfg{};
+  cfg.robot_id = "robot-1";
+  cfg.verify_cache = true;
+  auto check = [&](GateSession &s, const std::string &row, const std::string &bytes, const std::string &expected) {
+    pail::v1::SignedToken t;
+    const bool parsed = t.ParseFromString(bytes);
+    ActiveTokenView v;
+    v.key_id_bytes = t.key_id(); v.signature_bytes = t.signature(); v.action_token_bytes = t.action_token_bytes();
+    const bool ok = parsed && s.VerifyForCommandAt(v, 1797048564967LL, nullptr, &why);
+    H02_ROW(row.c_str(), parsed && why == expected && ok == (expected == "OK"), "why=" + why + " want " + expected);
+  };
+  GateSession baseline(cfg, {}, load());
+  check(baseline, "DUAL_baseline_legacy_ok", legacy, "OK");
+  const std::string good = "7:3:4:test-key-1:pq-b:" + dualB64(ml);
+  int n = 0;
+  auto invalid = [&](const char *what) {
+    auto k = load();
+    H02_ROW(("DUAL_config_refused_" + std::to_string(++n) + "_" + what).c_str(),
+            k.pubkeys.empty() && k.source.bundle_path.empty() && why == "ERR_DUAL_CONFIG",
+            "keys=" + std::to_string(k.pubkeys.size()) + " reason=" + why);
+  };
+  setenv("PAIL_DUAL_TRUST_FILE", "", 1);
+  invalid("empty_path");
+  setenv("PAIL_DUAL_TRUST_FILE", file.c_str(), 1);
+  invalid("missing_file");
+  const std::pair<const char *, std::string> bad[] = {
+    {"empty_record", std::string()}, {"extra_field", good + ":extra"}, {"two_records", good + "\n" + good},
+    {"negative", "-" + good}, {"overflow", "18446744073709551616" + good},
+    {"ed_key_as_ml", good.substr(0, 22) + dualB64(ed)}, {"truncated", good.substr(0, 6) + good.substr(16)}};
+  for (const auto &b : bad) {
+    std::ofstream(file) << b.second;
+    invalid(b.first);
+  }
+  std::ofstream(file) << good << '\n';
+  GateSession s(cfg, {}, load());
+  unsetenv("PAIL_DUAL_TRUST_FILE");
+  std::ofstream(file) << "broken";  // pins are read once at start; a later edit changes nothing
+  auto verify = [&](const std::string &when) {
+    H02_ROW(("DUAL_pins_held_" + when).c_str(), s.keyring().source.dual && s.keyring().source.dual->policy == 7, "dual pins");
+    check(s, "DUAL_legacy_" + when, legacy, DUAL_ENABLED ? "ERR_TAMPERED" : "ERR_DUAL_UNAVAILABLE");
+    check(s, "DUAL_dual_" + when, dual, DUAL_ENABLED ? "OK" : "ERR_DUAL_UNAVAILABLE");
+  };
+  verify("at_start");
+  std::ofstream(bundle) << "broken";
+  H02_ROW("DUAL_broken_bundle_refused", s.PollTrust().outcome == TrustApply::Refused, "PollTrust");
+  verify("after_refused_bundle");
+  place(2, ed);
+  H02_ROW("DUAL_new_bundle_applied", s.PollTrust().outcome == TrustApply::Applied, "PollTrust v2");
+  verify("after_applied_bundle");
+  place(3, {reinterpret_cast<char *>(pk), 32});
+  H02_ROW("DUAL_other_key_bundle_applied", s.PollTrust().outcome == TrustApply::Applied, "PollTrust v3");
+  H02_ROW("DUAL_pins_survive_key_change", static_cast<bool>(s.keyring().source.dual), "dual pins");
+  check(s, "DUAL_dual_wrong_ed_key", dual, DUAL_ENABLED ? "ERR_TAMPERED" : "ERR_DUAL_UNAVAILABLE");
+  check(s, "DUAL_legacy_wrong_ed_key", legacy, DUAL_ENABLED ? "ERR_TAMPERED" : "ERR_DUAL_UNAVAILABLE");
+  for (const char *v : {"PAIL_PROFILE", "PAIL_KEYRING_MODE", "PAIL_KEYRING_STATE", "PAIL_ROOT_PUBKEY_FILE", "PAIL_KEYRING_BUNDLE"})
+    unsetenv(v);
+  std::string rm = "rm -rf '" + dir + "'";
+  (void)std::system(rm.c_str());
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -445,6 +560,7 @@ int main(int argc, char **argv) {
   t10_t12();
   t13();
   t14();
+  tDual();
 
   if (g_failures > 0) {
     std::printf("TRUST LIVE: %d row(s) failed\n", g_failures);

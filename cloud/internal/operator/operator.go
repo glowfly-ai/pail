@@ -184,6 +184,7 @@ const (
 )
 
 type Guard struct {
+	quantum      commandKeys
 	mu           sync.Mutex
 	state        State
 	forgeryCount uint64
@@ -514,12 +515,12 @@ func (g *Guard) verifyLocked(canon []byte, unixMs int64, nonce, sig []byte, keyI
 		// "누군가 그 key_id 를 적었다" 를 뜻하게 되고, 그 사유를 보고 유출
 		// 대응을 시작하는 사람에게 거짓을 말하게 된다(`strict_verify.cpp` 와
 		// 같은 순서).
-		if !ed25519.Verify(pub, canon, sig) {
+		if !g.verifyCommand(keyID, pub, canon, sig) {
 			return ErrBadSignature
 		}
 		return ErrRevokedOperatorKey
 	}
-	if !ed25519.Verify(pub, canon, sig) {
+	if !g.verifyCommand(keyID, pub, canon, sig) {
 		return ErrBadSignature
 	}
 	g.seenNonces[nk] = now

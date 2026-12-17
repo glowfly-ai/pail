@@ -255,7 +255,21 @@ class GrpcTokenProvider::TokenServiceClient {
     {std::lock_guard<std::mutex> lock(attest_mu_);if(attest_stopped_)return "ERROR";attest_context_=ctx;}
     auto status = stub_->Attest(ctx.get(), req, &resp);
     {std::lock_guard<std::mutex> lock(attest_mu_);if(attest_context_==ctx)attest_context_.reset();}
-    if (!status.ok()) return "ERROR"; // transport failure => fail-closed
+    if (!status.ok()) {
+      // Never log arbitrary peer messages or request data.
+      const char *reason = "other";
+      if (status.error_code() == grpc::StatusCode::UNAVAILABLE) {
+        const auto &message = status.error_message();
+        if (message == "ATTEST_OUTCOME_SUPERSEDED") reason = "superseded";
+        else if (message == "ATTEST_EFFECT_INVALID_OR_STALE") reason = "invalid_or_stale";
+      }
+      std::fprintf(stderr, "attest_diag grpc_code=%d reason=%s\n",
+                   static_cast<int>(status.error_code()), reason);
+      return "ERROR";
+    }
+    if (resp.status() == "ERROR") {
+      std::fprintf(stderr, "attest_diag grpc_code=0 reason=response_error\n");
+    }
     return resp.status();
   }
 

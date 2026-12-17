@@ -51,6 +51,7 @@ REC_GATE_DECISION = 20
 REC_CHAIN_REVOKED = 21
 REC_CHECKPOINT = 30
 REC_CHECKPOINT_V2 = 31
+REC_CHECKPOINT_PQ = 33  # Wire identifier only; not an assertion of PQ verification.
 REC_SAFE_STOP = 40
 REC_OPERATOR_EVENT = 41
 # OR2 (implementation contract B2-3). 50 stays outside the mirror — the pre-existing gap

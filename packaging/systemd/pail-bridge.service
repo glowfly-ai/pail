@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# The PAIL motion bridge, started through its start-up check.
+# @ROS_DISTRO@ is filled in when the package is built.
+
+[Unit]
+Description=PAIL motion bridge
+After=pail-robot-agent.service
+PartOf=pail.target
+
+[Service]
+ExecStart=/opt/ros/@ROS_DISTRO@/lib/pail_motion_bridge/motion_bridge_entrypoint.sh
+Environment=ROS_DISTRO=@ROS_DISTRO@
+EnvironmentFile=-/etc/pail/ros.env
+EnvironmentFile=-/etc/pail/bridge.env
+User=pail
+Group=pail
+Type=simple
+Restart=on-failure
+RestartSec=5
+# 78 = the configuration is wrong: do not restart until it is fixed
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=-/etc/pail
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0700

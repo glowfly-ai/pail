@@ -56,6 +56,7 @@ record	RecordChainRevoked	21
 record	RecordCheckpoint	30
 record	RecordCheckpointV2	31
 record	RecordRecoveryTruncate	32
+record	RecordCheckpointPQ	33
 record	RecordSafeStop	40
 record	RecordOperatorEvent	41
 record	RecordGraphMutation	50

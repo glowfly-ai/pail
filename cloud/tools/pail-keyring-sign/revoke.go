@@ -36,7 +36,7 @@ func prepareRevoke(bundle []byte, rootPub ed25519.PublicKey, keyID string, allow
 	if keyID == "" {
 		return nil, errors.New("prepare-revoke: --key-id is required")
 	}
-	p, _, err := crypto.VerifyBundle(bundle, rootPub)
+	p, _, err := crypto.InspectTrustBundle(bundle, rootPub)
 	if err != nil {
 		return nil, fmt.Errorf("prepare-revoke: the base bundle does not verify against the root: %w", err)
 	}
@@ -68,11 +68,12 @@ func prepareRevoke(bundle []byte, rootPub ed25519.PublicKey, keyID string, allow
 		return nil, fmt.Errorf("prepare-revoke: revoking %q leaves no active issuer key — every gate that loads the result refuses every token; pass --allow-no-issuer if that is the intent, or add the successor key to the base bundle first", keyID)
 	}
 	out := crypto.BundlePayload{
-		BundleVersion: p.BundleVersion + 1,
-		IssuedAtUnix:  time.Now().Unix(),
-		ExpiresAtUnix: p.ExpiresAtUnix,
-		Keys:          keep,
-		RevokedKeys:   append(append([]crypto.KeyringEntry{}, p.RevokedKeys...), *moved),
+		PolicyGeneration: p.PolicyGeneration,
+		BundleVersion:    p.BundleVersion + 1,
+		IssuedAtUnix:     time.Now().Unix(),
+		ExpiresAtUnix:    p.ExpiresAtUnix,
+		Keys:             keep,
+		RevokedKeys:      append(append([]crypto.KeyringEntry{}, p.RevokedKeys...), *moved),
 	}
 	b, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
@@ -83,6 +84,7 @@ func prepareRevoke(bundle []byte, rootPub ed25519.PublicKey, keyID string, allow
 
 func cmdPrepareRevoke(args []string) error {
 	fs := flag.NewFlagSet("prepare-revoke", flag.ExitOnError)
+	pqFlag(fs)
 	bundlePath := fs.String("bundle", "", "the bundle in force (root-signed)")
 	rootPubPath := fs.String("root-pub", "", "root public key file (base64)")
 	keyID := fs.String("key-id", "", "key_id to revoke")
@@ -116,6 +118,7 @@ func cmdPrepareRevoke(args []string) error {
 
 func cmdInitFloor(args []string) error {
 	fs := flag.NewFlagSet("init-floor", flag.ExitOnError)
+	pqFlag(fs)
 	bundlePath := fs.String("bundle", "", "the placed bundle (root-signed)")
 	rootPubPath := fs.String("root-pub", "", "root public key file (base64)")
 	statePath := fs.String("state", "", "state file to create (PAIL_KEYRING_STATE of the consumer)")

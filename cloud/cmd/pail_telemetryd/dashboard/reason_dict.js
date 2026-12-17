@@ -37,6 +37,8 @@ const PAIL_REASON_DICT = {
   66: { code: "ERR_BAD_SIGNATURE_SIZE", hex: "0x42", plane: "BURST", desc: "서명 길이 비정상" },
   67: { code: "ERR_CRYPTO_INIT", hex: "0x43", plane: "BURST", desc: "암호 모듈 초기화 실패" },
   68: { code: "ERR_REVOKED_KEY_ID", hex: "0x44", plane: "BURST", desc: "폐기된 key_id 의 서명" },
+  69: { code: "ERR_DUAL_UNAVAILABLE", hex: "0x45", plane: "BURST", desc: "이중 서명 필수 설정인데 게이트가 이중 서명 없이 빌드됨 — 모든 토큰 거부" },
+  70: { code: "ERR_TRUST_UNAVAILABLE", hex: "0x46", plane: "BURST", desc: "게이트가 신뢰 키 목록을 읽지 못해 권한을 거부했습니다. 신뢰 설정을 확인하세요." },
   80: { code: "ERR_ISSUER_UNREACHABLE", hex: "0x50", plane: "LOCAL", desc: "이슈어 연결 불가" },
   81: { code: "ERR_GRPC_DISABLED", hex: "0x51", plane: "BURST", desc: "gRPC 토큰 경로 비활성" },
   82: { code: "ERR_ISSUER_STATE", hex: "0x52", plane: "NB", desc: "이슈어 내부 상태 이상" },
@@ -83,6 +85,10 @@ const PAIL_REASON_DICT = {
   139: { code: "ERR_BUNDLE_CLOCK", hex: "0x8b", plane: "LOCAL", desc: "시스템 시계가 epoch 이전이라 키링 번들 유효기간을 판정할 수 없음 — 기동 거부" },
   140: { code: "ERR_BUNDLE_LIFETIME", hex: "0x8c", plane: "LOCAL", desc: "키링 번들 잔여 유효기간이 정책 상한을 초과 — 기동 거부" },
   141: { code: "ERR_BUNDLE_POLICY", hex: "0x8d", plane: "LOCAL", desc: "PAIL_KEYRING_MAX_LIFETIME_SEC 가 범위 안의 양의 정수가 아님 — 기동 거부" },
+  142: { code: "ERR_DUAL_CONFIG", hex: "0x8e", plane: "LOCAL", desc: "PAIL_DUAL_TRUST_FILE 이 비었거나 없거나 형식 오류 — 키링 적재 거부, 모든 토큰 거부" },
+  143: { code: "ERR_BUNDLE_PQ_SIG", hex: "0x8f", plane: "LOCAL", desc: "키 묶음의 양자내성 루트 서명을 검증하지 못했습니다." },
+  144: { code: "ERR_BUNDLE_PQ_ROOT", hex: "0x90", plane: "LOCAL", desc: "키 묶음을 검증할 양자내성 루트 공개키를 읽을 수 없습니다." },
+  145: { code: "ERR_BUNDLE_POLICY_GENERATION", hex: "0x91", plane: "LOCAL", desc: "키 묶음의 정책 세대 값이 없거나 올바르지 않습니다." },
   153: { code: "ERR_TAMPERED", hex: "0x99", plane: "BURST", desc: "위·변조 감지" },
 };
 

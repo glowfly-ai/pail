@@ -6,7 +6,13 @@
 #if PAIL_ENABLE_GRPC == 1
 
 #include <sodium.h>
+#include <unistd.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include "bundle_crypto.hpp"
 
+#include <charconv>
 #include <cstdint>
 #include <cerrno>
 #include <limits>
@@ -92,6 +98,14 @@ bool b64Decode(const std::string &b64, std::vector<unsigned char> *out) {
   return true;
 }
 
+bool syncParent(const std::string &path) {
+  auto dir = std::filesystem::path(path).parent_path();
+  int fd = open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  bool ok = fsync(fd) == 0;
+  return close(fd) == 0 && ok;
+}
+
 bool writeFileAtomic(const std::string &path, const std::string &content) {
   std::error_code ec;
   const auto dir = std::filesystem::path(path).parent_path();
@@ -99,15 +113,16 @@ bool writeFileAtomic(const std::string &path, const std::string &content) {
     std::filesystem::create_directories(dir, ec);
     if (ec) return false;
   }
-  const std::string tmp = path + ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::trunc);
-    if (!f.good()) return false;
-    f << content;
-    if (!f.good()) return false;
+  std::string tmp = path + ".tmp.XXXXXX";
+  int fd = mkstemp(tmp.data());
+  if (fd < 0) return false;
+  bool ok = write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()) && fsync(fd) == 0;
+  if (close(fd) != 0) ok = false;
+  if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+    unlink(tmp.c_str());
+    return false;
   }
-  std::filesystem::rename(tmp, path, ec);
-  return !ec;
+  return syncParent(path);
 }
 
 // Reads the persisted version floor. Missing file = first load (floor 0).
@@ -125,20 +140,14 @@ bool readBundleState(const std::string &state_path, uint64_t *last) {
   return true;
 }
 
-const char *envOr(const char *name, const char *fallback) {
-  const char *v = std::getenv(name);
-  return (v != nullptr && v[0] != '\0') ? v : fallback;
-}
-
-// 3-valued key read (H-B2): "key not in the file" and "key present but
-// unreadable" must not share an answer — extractInt alone returns false for
-// both, and treating garble as absence would let a corrupted floor read as
-// "no floor" (rewind window silently reopened).
-enum class KeyRead { Absent, Ok, Error };
+// The environment and the state file's keys are read the one way the wall floor
+// reads them (src/wall_floor.cpp): extractInt alone returns false both for "key
+// not in the file" and for "key present but unreadable", and treating garble as
+// absence would let a corrupted floor read as "no floor" (H-B2).
+using wall_floor_detail::KeyRead;
+const char *envOr(const char *name, const char *fallback) { return wall_floor_detail::EnvOr(name, fallback); }
 KeyRead readStateKey(const std::string &s, const char *key, long long *out) {
-  if (s.find(std::string("\"") + key + "\"") == std::string::npos) return KeyRead::Absent;
-  if (!extractInt(s, 0, s.size(), key, out) || *out < 0) return KeyRead::Error;
-  return KeyRead::Ok;
+  return wall_floor_detail::ReadStateKey(s, key, out);
 }
 
 // DC-10: the state file has TWO writers now — the version bump below and the
@@ -148,7 +157,7 @@ KeyRead readStateKey(const std::string &s, const char *key, long long *out) {
 // write: read what is there, overlay the one value being set, refuse to
 // clobber anything that is present but unreadable.
 bool writeStateMerged(const std::string &state_path,
-                      const uint64_t *version, const int64_t *wall_ms0) {
+                      const uint64_t *version, const int64_t *wall_ms0, long long policy = 0) {
   long long cur_version = -1;  // -1 = not present
   long long cur_wall = -1;
   std::error_code ec;
@@ -156,6 +165,14 @@ bool writeStateMerged(const std::string &state_path,
     std::string s;
     if (!readFile(state_path, &s)) return false;
     long long v = 0;
+    switch (readStateKey(s, "policy_floor", &v)) {
+      case KeyRead::Ok:
+        if (v < 1 || (version && policy < v)) return false;
+        if (!version) policy = v;
+        break;
+      case KeyRead::Absent: break;
+      case KeyRead::Error: return false;
+    }
     switch (readStateKey(s, "last_version", &v)) {
       case KeyRead::Ok: cur_version = v; break;
       case KeyRead::Absent: break;
@@ -176,6 +193,10 @@ bool writeStateMerged(const std::string &state_path,
     st << "\n  \"last_version\": " << cur_version;
     first = false;
   }
+  if (policy > 0) {
+    st << (first ? "" : ",") << "\n  \"policy_floor\": " << policy;
+    first = false;
+  }
   if (cur_wall >= 0) {
     st << (first ? "" : ",") << "\n  \"wall_ms0\": " << cur_wall;
   }
@@ -191,6 +212,8 @@ struct RawKeyEntry {
   std::vector<unsigned char> pub;
   std::string role;
   bool role_present = false;
+  DualTrust pin{};
+  unsigned issuer_suite{1};
 };
 
 // Same length-prefixed material digest as Go crypto.TrustMaterialDigest.
@@ -494,6 +517,7 @@ bool jMemberInt(const std::string &s, const JMember *m, long long *out) {
 // Entry faults of the bundle path: the five read faults of the unsigned path plus the
 // three the shape reading can tell (SEC-H02).
 struct BundleEntryFaults {
+  int pq = 0;
   EntryFaults read;
   int role = 0, duplicate = 0, field = 0;
   int total() const { return read.total() + role + duplicate + field; }
@@ -511,8 +535,13 @@ struct BundleEntryFaults {
 
 // One key list of a payload, by shape. Returns false when the member is not an array of
 // objects at all (a payload fault); entry faults are counted, not returned.
+bool validPQId(const std::string &id) {
+  return !id.empty() && id.size()<=64 && id.find_first_not_of(
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")==std::string::npos;
+}
+
 bool bundleKeyList(const std::string &p, const JMember *list, std::vector<RawKeyEntry> *out,
-                   BundleEntryFaults *faults) {
+                   BundleEntryFaults *faults, long long policy) {
   if (list == nullptr || list->kind != 'a') return false;
   std::vector<JElem> elems;
   size_t pos = list->begin;
@@ -522,7 +551,9 @@ bool bundleKeyList(const std::string &p, const JMember *list, std::vector<RawKey
     std::vector<JMember> m;
     size_t q = el.begin;
     if (!jObject(p, &q, &m, 2)) return false;
-    if (!jOnly(m, {"key_id", "ed25519_public_key_base64", "role"})) { ++faults->field; continue; }
+    if (!(policy ? jOnly(m, {"key_id", "ed25519_public_key_base64", "role", "ed_generation",
+                            "ml_generation", "ml_key_id", "mldsa65_spki_base64"})
+                 : jOnly(m, {"key_id", "ed25519_public_key_base64", "role"}))) { ++faults->field; continue; }
     RawKeyEntry e;
     std::string pub_b64;
     if (!jMemberString(p, jFind(m, "key_id"), &e.key_id)) { ++faults->read.key_id; continue; }
@@ -534,6 +565,33 @@ bool bundleKeyList(const std::string &p, const JMember *list, std::vector<RawKey
     // An entry without a role used to become an issuer key. In a root-signed bundle that
     // default carries the root's authority, so the absence is a fault of the bundle.
     if (!e.role_present || e.role.empty()) { ++faults->role; continue; }
+    if (policy && (e.role == "issuer" || jFind(m,"ed_generation") || jFind(m,"ml_generation") ||
+                   jFind(m,"ml_key_id") || jFind(m,"mldsa65_spki_base64"))) {
+      long long ed=0, ml=0;
+      std::string id, encoded;
+      std::vector<unsigned char> der;
+      auto decodeIssuer = [&]() {
+        size_t size = 1974;
+#ifdef PAIL_TEST_AG1
+        // RFC 9881 SPKI sizes select a parser, never a policy.
+        if (encoded.size() == 1780) { size = 1334; e.issuer_suite = 2; }
+        if (encoded.size() == 3488) { size = 2614; e.issuer_suite = 3; }
+#endif
+        if (encoded.size() != 4*((size+2)/3) || !b64Decode(encoded,&der) || der.size()!=size) return false;
+        std::string_view key(reinterpret_cast<const char *>(der.data()),der.size());
+#ifdef PAIL_TEST_AG1
+        if (e.issuer_suite != 1) return trialIssuerKey && trialIssuerKey(key, e.issuer_suite);
+#endif
+        return bundlePQCheck(key,{},{});
+      };
+      if (!jMemberInt(p,jFind(m,"ed_generation"),&ed) || ed<1 ||
+          !jMemberInt(p,jFind(m,"ml_generation"),&ml) || ml<1 ||
+          !jMemberString(p,jFind(m,"ml_key_id"),&id) || !validPQId(id) || !validPQId(e.key_id) ||
+          !jMemberString(p,jFind(m,"mldsa65_spki_base64"),&encoded) || !decodeIssuer()) {
+        ++faults->pq; continue;
+      }
+      e.pin = {uint64_t(policy),uint64_t(ed),uint64_t(ml),e.key_id,id,std::string(der.begin(),der.end())};
+    }
     bool dup = false;
     for (const auto &seen : *out) dup = dup || seen.key_id == e.key_id;
     if (dup) { ++faults->duplicate; continue; }
@@ -544,6 +602,8 @@ bool bundleKeyList(const std::string &p, const JMember *list, std::vector<RawKey
 
 // What a bundle says, once its root signature and its shape are accepted.
 struct ParsedBundle {
+  std::string payload_hash;
+  long long policy = 0;
   std::string raw;                       // the bundle file bytes
   uint64_t version = 0;
   long long expires = 0;
@@ -551,17 +611,17 @@ struct ParsedBundle {
 };
 
 // Root signature over the exact payload bytes, then the shape. Empty return = accepted.
-std::string parseBundle(const std::string &s, const std::vector<unsigned char> &root_pub, ParsedBundle *out) {
+std::string parseBundle(const std::string &s, const std::vector<unsigned char> &root_pub, ParsedBundle *out, const std::string &pqRoot) {
   // The version is probed leniently BEFORE the strict reading: a bundle of another
   // schema version must be refused as that, or "move to the next version" turns into
   // "unknown member" and the reason no longer says which rule refused.
   long long schema = 0;
-  if (!extractInt(s, 0, s.size(), "schema_version", &schema) || schema != 1) return "ERR_BUNDLE_SCHEMA";
+  if (!extractInt(s, 0, s.size(), "schema_version", &schema) || (schema != 1 && !(schema == 2 && bundlePQCheck))) return "ERR_BUNDLE_SCHEMA";
 
   // The envelope is the part transport can touch: a member outside the signature must
   // not ride along, and nothing may follow the object.
   std::vector<JMember> env;
-  if (!jDocument(s, &env) || !jOnly(env, {"schema_version", "payload_b64", "root_key_id", "root_sig_b64"})) return "ERR_BUNDLE_PARSE";
+  if (!jDocument(s, &env) || !(schema == 2 ? env.size()==6 && jOnly(env, {"schema_version", "payload_b64", "root_key_id", "root_sig_b64", "root_pq_key_id", "root_pq_sig_b64"}) : jOnly(env, {"schema_version", "payload_b64", "root_key_id", "root_sig_b64"}))) return "ERR_BUNDLE_PARSE";
   std::string payload_b64, sig_b64;
   if (!jMemberString(s, jFind(env, "payload_b64"), &payload_b64) ||
       !jMemberString(s, jFind(env, "root_sig_b64"), &sig_b64)) return "ERR_BUNDLE_PARSE";
@@ -574,8 +634,27 @@ std::string parseBundle(const std::string &s, const std::vector<unsigned char> &
 
   // Payload (only trusted after the signature check above).
   const std::string p(payload.begin(), payload.end());
+  out->payload_hash = trustHash(payload.data(),payload.size());
+  if (schema == 2) {
+    std::string id, encoded;
+    long long exact=0;
+    if (!jMemberInt(s,jFind(env,"schema_version"),&exact) || exact!=2 ||
+        !jMemberString(s,jFind(env,"root_key_id"),&id) || !validPQId(id) ||
+        !jMemberString(s,jFind(env,"root_pq_key_id"),&id) || !validPQId(id)) return "ERR_BUNDLE_PARSE";
+    if (pqRoot.size()!=1974 || !bundlePQCheck(pqRoot,{},{})) return "ERR_BUNDLE_PQ_ROOT";
+    std::vector<unsigned char> signature;
+    if (!jMemberString(s,jFind(env,"root_pq_sig_b64"),&encoded) || encoded.size()!=4412 ||
+        !b64Decode(encoded,&signature) || signature.size()!=3309 ||
+        !bundlePQCheck(pqRoot,"pail-keyring-bundle:v2:"+p,
+                       std::string_view(reinterpret_cast<const char *>(signature.data()),signature.size())))
+      return "ERR_BUNDLE_PQ_SIG";
+  }
   std::vector<JMember> pm;
-  if (!jDocument(p, &pm) || !jOnly(pm, {"bundle_version", "issued_at_unix", "expires_at_unix", "keys", "revoked_keys"})) return "ERR_BUNDLE_PAYLOAD";
+  if (!jDocument(p, &pm)) return "ERR_BUNDLE_PAYLOAD";
+  if (schema == 2) {
+    if (!jOnly(pm,{"bundle_version","issued_at_unix","expires_at_unix","keys","revoked_keys","policy_generation"})) return "ERR_BUNDLE_PAYLOAD";
+    if (!jMemberInt(p,jFind(pm,"policy_generation"),&out->policy) || out->policy<1) return "ERR_BUNDLE_POLICY_GENERATION";
+  } else if (!jOnly(pm, {"bundle_version", "issued_at_unix", "expires_at_unix", "keys", "revoked_keys"})) return "ERR_BUNDLE_PAYLOAD";
   long long version_ll = 0, expires = 0;
   if (!jMemberInt(p, jFind(pm, "bundle_version"), &version_ll) || version_ll < 1) return "ERR_BUNDLE_PAYLOAD";
   if (!jMemberInt(p, jFind(pm, "expires_at_unix"), &expires) || expires <= 0) return "ERR_BUNDLE_PAYLOAD";
@@ -584,12 +663,13 @@ std::string parseBundle(const std::string &s, const std::vector<unsigned char> &
   // 것이 서명을 깨지 않고, 공격자가 붙일 수 없는 것이 아니라 뗄 수 있는 것이 된다.
   BundleEntryFaults faults;
   std::vector<RawKeyEntry> active, revoked;
-  if (!bundleKeyList(p, jFind(pm, "keys"), &active, &faults)) return "ERR_BUNDLE_PAYLOAD";
+  if (!bundleKeyList(p, jFind(pm, "keys"), &active, &faults, out->policy)) return "ERR_BUNDLE_PAYLOAD";
   if (const JMember *rv = jFind(pm, "revoked_keys")) {
     // `"revoked_keys": null` is what a Go writer emits for a nil slice; it means "none".
     if (!(rv->kind == 'l' && p.compare(rv->begin, rv->end - rv->begin, "null") == 0) &&
-        !bundleKeyList(p, rv, &revoked, &faults)) return "ERR_BUNDLE_PAYLOAD";
+        !bundleKeyList(p, rv, &revoked, &faults, out->policy)) return "ERR_BUNDLE_PAYLOAD";
   }
+  if (faults.pq) return "ERR_KEYRING_ENTRY:pq=" + std::to_string(faults.pq);
   if (faults.total() > 0) return faults.reason();
   if (active.empty()) return "ERR_BUNDLE_PAYLOAD";
   if (!keyIdsDisjoint(active, revoked)) return "ERR_KEYRING_REVOKED_OVERLAP";
@@ -625,6 +705,130 @@ bool resolveCeiling(long long declared, bool require_declared, long long *out, s
   return true;
 }
 
+// P1: domain, KM2 payload SHA256, generation, suite, ceiling, scope, Ed25519 signature.
+struct PolicyLock {
+  int fd = -1;
+  ~PolicyLock() { if (fd >= 0) close(fd); }
+};
+
+// Lock the stable sidecar, never the atomically replaced state inode. The caller
+// keeps this lock outside the policy-floor lock until persistence is complete.
+bool cutoverTarget(const std::string &path, PolicyLock &lock, std::string &target) {
+  const std::filesystem::path file(path);
+  if (!file.is_absolute() || file.filename().empty()) return false;
+  PolicyLock dir, state;
+  dir.fd = open(file.parent_path().c_str(), O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+  struct stat st{};
+  if (dir.fd < 0 || fstat(dir.fd, &st) || (st.st_mode & 0022)) return false;
+  auto openPrivate = [&](const std::string &name, PolicyLock &handle) {
+    handle.fd = openat(dir.fd, name.c_str(), O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    return handle.fd >= 0 && !fstat(handle.fd, &st) && S_ISREG(st.st_mode) &&
+           st.st_nlink == 1 && (st.st_mode & 07777) == 0600;
+  };
+  const auto name = file.filename().string();
+  if (!openPrivate(name + ".lock", lock) || flock(lock.fd, LOCK_SH) ||
+      !openPrivate(name, state) || st.st_size < 1 || st.st_size > 137) return false;
+  char buf[138];
+  const auto n = read(state.fd, buf, sizeof buf);
+  if (n != st.st_size || buf[n-1] != '\n') return false;
+  const std::string line(buf, n-1);
+  auto digest = [](const std::string &s) {
+    return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+  };
+  if (line.compare(0,5,"OPEN ") == 0) {
+    target = line.substr(5);
+    return digest(target);
+  }
+  const bool switching = line.compare(0,7,"SWITCH ") == 0;
+  if (!switching && line.compare(0,6,"DRAIN ") != 0) return false;
+  const size_t start = switching ? 7 : 6;
+  if (line.size() != start + 129 || line[start+64] != ' ') return false;
+  const auto old = line.substr(start,64), next = line.substr(start+65);
+  if (!digest(old) || !digest(next) || old == next) return false;
+  target = switching ? next : old;
+  return true;
+}
+
+bool checkAuthorization(const TrustSource &src, const ParsedBundle &b,
+                        PolicyLock &guard, PolicyLock &lock, std::string &update, std::string &advance, unsigned &limit, unsigned &suite) {
+  std::string target;
+  if (!src.ag1_cutover.empty() && !cutoverTarget(src.ag1_cutover, guard, target)) return false;
+  if (src.ag1_path.empty()) return target.empty();
+  if (b.policy < 1 || src.ag1_authority.size() != 32 || src.ag1_authority == src.root_pub) return false;
+  for (auto list : {&b.active, &b.revoked})
+    for (const auto &entry : *list) if (entry.pub == src.ag1_authority) return false;
+  const bool external = !src.ag1_floor.empty();
+  if (external) {
+    namespace fs = std::filesystem;
+    fs::path file(src.ag1_floor);
+    struct stat dir{}, st{};
+    if (!file.is_absolute() || stat(file.parent_path().c_str(), &dir) ||
+        (dir.st_mode & 0022) || lstat(file.c_str(), &st) || !S_ISREG(st.st_mode) ||
+        st.st_nlink != 1 || (st.st_mode & 0022)) return false;
+    for (const auto *local : {&src.ag1_state, &src.state_path, &src.ag1_path}) {
+      auto parent = fs::path(*local).parent_path();
+      std::error_code ec;
+      if (fs::equivalent(file.parent_path(), parent.empty() ? "." : parent, ec) || ec) return false;
+    }
+  } else if (src.require_state) return false;
+  const auto &anchor = external ? src.ag1_floor : src.ag1_state;
+  if (!target.empty()) {
+    // Do not take an exclusive lock on our own shared sidecar, even via an alias.
+    struct stat held{}, other{};
+    if (fstat(guard.fd, &held) ||
+        (!stat((anchor + ".lock").c_str(), &other) && held.st_dev == other.st_dev && held.st_ino == other.st_ino)) return false;
+  }
+  lock.fd = open((anchor + ".lock").c_str(), O_CREAT|O_RDWR|O_NOFOLLOW|O_CLOEXEC, 0600);
+  if (lock.fd < 0 || flock(lock.fd, LOCK_EX)) return false;
+  const std::string domain = "PAIL-AG1-P1:";
+  const size_t offset = domain.size() + 32;
+  const size_t n = offset + 14 + src.ag1_scope.size();
+  auto verify = [&](const std::string &path, std::string &record, uint64_t &generation) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec)) || ec) return false;
+    std::ifstream in(path,std::ios::binary);
+    record.resize(n + 65);
+    in.read(record.data(),record.size());
+    if (!in.eof() || in.bad() || size_t(in.gcount()) != n+64) return false;
+    record.resize(n+64);
+    auto data = reinterpret_cast<const unsigned char *>(record.data());
+    if (record.compare(0,domain.size(),domain) || record.compare(offset+14,src.ag1_scope.size(),src.ag1_scope) ||
+        crypto_sign_ed25519_verify_detached(data+n,data,n,src.ag1_authority.data())) return false;
+    auto number = [&](size_t start,size_t count) {
+      uint64_t v=0;
+      for (size_t i=0;i<count;++i) v=(v<<8)|data[offset+start+i];
+      return v;
+    };
+    generation = number(0,8);
+    limit = number(10,4);
+    suite = number(8,2);
+#ifdef PAIL_TEST_AG1
+    if (suite < 1 || suite > 3) return false;
+#else
+    if (suite != 1) return false;
+#endif
+    return generation && limit && limit<=8192;
+  };
+  std::string prior, candidate, committed;
+  uint64_t floor, generation, highest = 0;
+  if (external && !verify(src.ag1_floor,committed,highest)) return false;
+  if (!verify(src.ag1_state,prior,floor) || !verify(src.ag1_path,candidate,generation) ||
+      generation != uint64_t(b.policy) || generation < floor) return false;
+  char hex[65];
+  sodium_bin2hex(hex,sizeof hex,reinterpret_cast<const unsigned char *>(candidate.data()+domain.size()),32);
+  if (b.payload_hash != hex) return false;
+  if (!target.empty() && trustHash(reinterpret_cast<const unsigned char *>(candidate.data()),
+                                   candidate.size()) != target) return false;
+  if (generation == floor && prior != candidate) return false;
+  if (external) {
+    if (highest < floor || generation < highest || (generation == highest && candidate != committed) ||
+        (floor == highest && prior != committed)) return false;
+    if (generation > highest) advance = candidate;
+  }
+  if (generation > floor) update = candidate;
+  return true;
+}
+
 // Floor, expiry, ceiling, persistence — everything after the bundle's own content is
 // accepted — and the keyring built from it. Empty *reason = accepted (ERR_KEYRING_EMPTY
 // is the one reason that comes WITH an accepted keyring: signed, in force, no issuer key).
@@ -633,6 +837,21 @@ Keyring acceptBundle(const ParsedBundle &b, const std::vector<unsigned char> &ro
   Keyring kr;
   *reason = "";
 
+  PolicyLock guard, lock;
+  std::string update, advance;
+  if (!checkAuthorization(src,b,guard,lock,update,advance,kr.ag1_limit,kr.ag1_suite)) {
+    *reason = "ERR_DUAL_CONFIG";
+    return {};
+  }
+  // Without P1 the default stays A, even in trial builds. Check before advancing either floor.
+  for (const auto *list : {&b.active, &b.revoked}) {
+    for (const auto &entry : *list) {
+      if (!entry.pin.ml_der.empty() && entry.issuer_suite != kr.ag1_suite) {
+        *reason = "ERR_DUAL_CONFIG";
+        return {};
+      }
+    }
+  }
   // 2) Monotonic version (rollback defense). Strictly-smaller versions are rejected; the
   // SAME version must load — a plain restart re-reads the unchanged bundle (equal-version
   // reload is not a rollback; content is fixed by the root signature).
@@ -647,7 +866,20 @@ Keyring acceptBundle(const ParsedBundle &b, const std::vector<unsigned char> &ro
   }
   uint64_t last = 0;
   if (!readBundleState(src.state_path, &last)) { *reason = "ERR_BUNDLE_STATE"; return kr; }
-  if (b.version < last) { *reason = "ERR_BUNDLE_ROLLBACK"; return kr; }
+  long long floor = 0;
+  if (last || std::filesystem::exists(src.state_path, ec)) {
+    std::string state;
+    if (!readFile(src.state_path, &state)) { *reason = "ERR_BUNDLE_STATE"; return kr; }
+    long long wall = 0;
+    if (!src.ag1_path.empty() && readStateKey(state,"wall_ms0",&wall) == KeyRead::Error) {
+      *reason = "ERR_BUNDLE_STATE"; return {};
+    }
+    const auto status = readStateKey(state,"policy_floor",&floor);
+    if (status == KeyRead::Error || (status == KeyRead::Ok && floor < 1)) {
+      *reason = "ERR_BUNDLE_STATE"; return kr;
+    }
+  }
+  if (b.policy < floor || b.version < last) { *reason = "ERR_BUNDLE_ROLLBACK"; return kr; }
 
   // 3) Expiry and the declared remaining-validity ceiling. Like Go's BundlePolicy, this
   // measures expires-now at LOAD time, not bundle age.
@@ -658,13 +890,18 @@ Keyring acceptBundle(const ParsedBundle &b, const std::vector<unsigned char> &ro
   if (!resolveCeiling(src.max_remaining_sec, src.require_declared_ceiling, &max_remaining, reason)) return kr;
   if (b.expires - now > max_remaining) { *reason = "ERR_BUNDLE_LIFETIME"; return kr; }
 
-  // Persist the accepted version only after all checks pass, and before returning, so a
-  // monotonic floor exists even if the caller crashes while applying the keyring (parity
-  // with Go). Equal-version reloads leave the floor untouched. Merged, not literal
-  // (DC-10): a version bump must not erase the wall floor.
-  if (b.version > last) {
+  // The signed floor is the commit point. Re-sync even on equal retries:
+  // the previous rename may have succeeded while directory sync failed.
+  if ((!advance.empty() && !writeFileAtomic(src.ag1_floor,advance)) ||
+      (advance.empty() && !src.ag1_floor.empty() && !syncParent(src.ag1_floor)) ||
+      (!update.empty() && !writeFileAtomic(src.ag1_state,update))) {
+    *reason = "ERR_DUAL_CONFIG";
+    return {};
+  }
+  // Rebuild only lagging projections, preserving the independent wall floor.
+  if (b.version > last || b.policy > floor) {
     uint64_t v = b.version;
-    if (!writeStateMerged(src.state_path, &v, nullptr)) { *reason = "ERR_BUNDLE_STATE"; return kr; }
+    if (!writeStateMerged(src.state_path, &v, nullptr, b.policy)) { *reason = "ERR_BUNDLE_STATE"; return {}; }
   }
 
   // A token trust anchor is an entry whose role is exactly "issuer". Every other role —
@@ -675,6 +912,13 @@ Keyring acceptBundle(const ParsedBundle &b, const std::vector<unsigned char> &ro
   }
   for (const auto &e : b.revoked) {
     if (e.role == "issuer") kr.revoked[e.key_id] = e.pub;
+  }
+  kr.bundle_schema = b.policy ? 2 : 1;
+  kr.policy_generation = b.policy;
+  if (b.policy) {
+    for (auto list : {&b.active, &b.revoked})
+      for (const auto &e : *list)
+        if (e.role == "issuer") kr.dual_pins.emplace(e.key_id,e.pin);
   }
   kr.bundle_version = b.version;
   kr.expires_at_unix = b.expires;
@@ -711,7 +955,25 @@ Keyring acceptBundle(const ParsedBundle &b, const std::vector<unsigned char> &ro
 }
 
 // The whole load from a path: read, parse, accept.
-Keyring loadBundleFrom(const TrustSource &src, std::string *reason) {
+Keyring loadBundleFrom(TrustSource src, std::string *reason) {
+  if (bundlePQCheck) {
+    if (const char *file = std::getenv("PAIL_ROOT_PQ_PUBKEY_FILE")) {
+      std::ifstream in(file,std::ios::binary);
+      char bytes[2635];
+      in.read(bytes,sizeof(bytes));
+      if (in.eof() && !in.bad()) {
+        std::string key(bytes,in.gcount());
+        if (key.size()==1974) src.pq_root = key;
+        else {
+          if (!key.empty() && key.back()=='\n') key.pop_back();
+          if (!key.empty() && key.back()=='\r') key.pop_back();
+          std::vector<unsigned char> decoded;
+          if (key.size()==2632 && b64Decode(key,&decoded) && decoded.size()==1974)
+            src.pq_root.assign(decoded.begin(),decoded.end());
+        }
+      }
+    }
+  }
   std::string local;
   if (reason == nullptr) reason = &local;
   *reason = "";
@@ -720,7 +982,7 @@ Keyring loadBundleFrom(const TrustSource &src, std::string *reason) {
   std::string s;
   if (!readFile(src.bundle_path, &s)) { *reason = "ERR_BUNDLE_READ"; return Keyring{}; }
   ParsedBundle parsed;
-  *reason = parseBundle(s, src.root_pub, &parsed);
+  *reason = parseBundle(s, src.root_pub, &parsed, src.pq_root);
   if (!reason->empty()) return Keyring{};
   return acceptBundle(parsed, src.root_pub, src, reason);
 }
@@ -857,13 +1119,23 @@ TrustApplyResult ApplyPlacedBundle(Keyring *current) {
   std::string s;
   if (!readFile(src.bundle_path, &s)) return refused("ERR_BUNDLE_READ");
   ParsedBundle parsed;
-  const std::string parse_reason = parseBundle(s, src.root_pub, &parsed);
+  const std::string parse_reason = parseBundle(s, src.root_pub, &parsed, src.pq_root);
   if (!parse_reason.empty()) return refused(parse_reason);
 
   // The same version is the version in force, whatever its content: a restart on an
   // unchanged bundle is a no-op, and so is this. (Two different bundles under one
   // version are the root signer's mistake; the one that was loaded first stays.)
-  if (parsed.version == current->bundle_version) return r;
+  if (static_cast<uint64_t>(parsed.policy) < current->policy_generation) return refused("ERR_BUNDLE_ROLLBACK");
+  if (parsed.version == current->bundle_version) {
+    if (!src.ag1_cutover.empty()) {
+      PolicyLock guard, lock;
+      std::string update, advance;
+      unsigned limit = 0, suite = 0;
+      if (!checkAuthorization(src, parsed, guard, lock, update, advance, limit, suite) ||
+          !update.empty() || !advance.empty()) return refused("ERR_DUAL_CONFIG");
+    }
+    return r;
+  }
   // Below the version in force. The floor in the state file says the same; this line
   // keeps the answer right when that file is not the only thing that moved.
   if (parsed.version < current->bundle_version) return refused("ERR_BUNDLE_ROLLBACK");
@@ -882,45 +1154,86 @@ TrustApplyResult ApplyPlacedBundle(Keyring *current) {
   return r;
 }
 
-std::string KeyringStatePathFromEnv(const std::string &legacy_path) {
-  const std::filesystem::path legacy(legacy_path);
-  const std::string bundle_path =
-      envOr("PAIL_KEYRING_BUNDLE", (legacy.parent_path() / "keyring_bundle.json").c_str());
-  return envOr(
-      "PAIL_KEYRING_STATE",
-      (std::filesystem::path(bundle_path).parent_path() / "keyring_bundle.state.json").c_str());
-}
-
-WallFloor CheckWallFloor(const std::string &state_path, int64_t boot_wall_ms) {
-  std::error_code ec;
-  if (!std::filesystem::exists(state_path, ec)) return WallFloor::NoFloor;
-  std::string s;
-  if (!readFile(state_path, &s)) return WallFloor::StateError;
-  long long stored = 0;
-  switch (readStateKey(s, "wall_ms0", &stored)) {
-    case KeyRead::Absent: return WallFloor::NoFloor;  // pre-DC10 state file
-    case KeyRead::Error: return WallFloor::StateError;
-    case KeyRead::Ok: break;
-  }
-  // Strict: any boot wall behind the last persisted wall is a rewind. A
-  // legitimate restart only ever moves forward of the previous boot's stamp.
-  return boot_wall_ms < stored ? WallFloor::Rewind : WallFloor::Ok;
-}
+// KeyringStatePathFromEnv, CheckWallFloor and WallFloorRewoundAtStart: src/wall_floor.cpp.
 
 bool PersistWallFloor(const std::string &state_path, int64_t wall_ms) {
   if (wall_ms < 0) return false;
   return writeStateMerged(state_path, nullptr, &wall_ms);
 }
 
-Keyring LoadTrustedKeyring(const std::string &legacy_path,
-                           std::string *mode,
-                           std::string *reason) {
+// A single bounded record. An explicitly empty path never means opt-out.
+static bool readDualTrust(const char *path, DualTrust *d) {
+  if (!*path) return false;
+  std::ifstream f(path, std::ios::binary);
+  char buf[4097];
+  f.read(buf, sizeof buf);
+  if (!f.eof() || f.bad() || !f.gcount()) return false;
+  std::string line(buf, f.gcount());
+  if (line.back() == '\n') line.pop_back();
+  std::istringstream in(line);
+  auto number = [&](uint64_t &value) {
+    std::string field;
+    if (!std::getline(in, field, ':')) return false;
+    const auto end = field.data() + field.size();
+    const auto r = std::from_chars(field.data(), end, value);
+    return r.ec == std::errc{} && r.ptr == end && value != 0;
+  };
+  auto id = [&](std::string &s) {
+    return std::getline(in, s, ':') && !s.empty() && s.size() <= 64 &&
+      s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == std::string::npos;
+  };
+  std::string encoded;
+  std::vector<unsigned char> der;
+  if (!number(d->policy) || !number(d->ed_generation) || !number(d->ml_generation) ||
+      !id(d->ed_id) || !id(d->ml_id) || !std::getline(in, encoded, ':') || !in.eof() ||
+      !b64Decode(encoded, &der)) return false;
+  // RFC 9881: canonical ML-DSA-65 SPKI, absent parameters, 1952 key bytes.
+  // Validate the same local format even on builds without OpenSSL.
+  constexpr unsigned char prefix[] = {0x30,0x82,0x07,0xb2,0x30,0x0b,0x06,0x09,0x60,0x86,0x48,
+                                      0x01,0x65,0x03,0x04,0x03,0x12,0x03,0x82,0x07,0xa1,0x00};
+  if (der.size() != sizeof prefix + 1952 || std::memcmp(der.data(), prefix, sizeof prefix)) return false;
+  d->ml_der.assign(der.begin(), der.end());
+  return true;
+}
+
+bool DualBundleEnabled() { return bundlePQCheck != nullptr; }
+
+static Keyring loadConfiguredKeyring(const std::string &legacy_path,
+                                     std::string *mode,
+                                     std::string *reason) {
   const std::string m = envOr("PAIL_KEYRING_MODE", "");
   if (reason) *reason = "";
 
+  std::optional<DualTrust> dual;
+  if (const char *path = std::getenv("PAIL_DUAL_TRUST_FILE")) {
+    if (std::string(envOr("PAIL_PROFILE", "")) != "dev" || !readDualTrust(path, &dual.emplace())) {
+      if (mode) *mode = m.empty() ? "bundle" : m;
+      if (reason) *reason = "ERR_DUAL_CONFIG";
+      return {};
+    }
+  }
+  TrustSource policy;
+  const char *file = std::getenv("PAIL_AG1_PUBKEY_FILE");
+  const char *external = std::getenv("PAIL_AG1_FLOOR_FILE");
+  const char *cutover = std::getenv("PAIL_AG1_CUTOVER_FILE");
+  if (cutover) policy.ag1_cutover = cutover;
+  if (cutover || external || file || std::getenv("PAIL_AG1_POLICY") || std::getenv("PAIL_AG1_STATE") || std::getenv("PAIL_AG1_SCOPE")) {
+    policy.ag1_path = envOr("PAIL_AG1_POLICY", "");
+    policy.ag1_state = envOr("PAIL_AG1_STATE", "");
+    policy.ag1_scope = envOr("PAIL_AG1_SCOPE", "");
+    if (external) policy.ag1_floor = external;
+    if ((cutover && (!*cutover || !external)) || (external && !*external) || !file || dual || m == "unsigned-dev" || policy.ag1_path.empty() || policy.ag1_state.empty() ||
+        policy.ag1_path == policy.ag1_state || policy.ag1_scope.empty() || policy.ag1_scope.size()>64 ||
+        policy.ag1_scope.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos ||
+        !ReadRootPubFile(file,&policy.ag1_authority,reason)) {
+      if (reason) *reason="ERR_DUAL_CONFIG";
+      return {};
+    }
+  }
   if (m == "unsigned-dev") {
     if (mode) *mode = "unsigned-dev";
     auto kr = LoadKeyringJSON(legacy_path, reason);
+    kr.source.dual = dual;
     if (!kr.pubkeys.empty() && (!reason || reason->empty()))
       kr.loaded_trust_json=R"({"schema_version":1,"loaded_mode":"unsigned-dev","load_verdict":"UNSIGNED_DEVELOPMENT","expiry_applicability":"NOT_APPLICABLE"})";
     return kr;
@@ -950,14 +1263,25 @@ Keyring LoadTrustedKeyring(const std::string &legacy_path,
 
   // SEC-H02: the profile decides two rules here and nowhere else. Anything but an
   // explicit "dev" is production (the same reading as the node's deploy guard).
-  TrustSource src;
+  TrustSource src = std::move(policy);
   src.bundle_path = bundle_path;
+  src.dual = dual;
   src.state_path = KeyringStatePathFromEnv(legacy_path);
   src.root_pub = root_pub;
   const bool production = std::string(envOr("PAIL_PROFILE", "")) != "dev";
   src.require_state = production;
   src.require_declared_ceiling = production;
   return loadBundleFrom(src, reason);
+}
+
+Keyring LoadTrustedKeyring(const std::string &legacy_path,
+                           std::string *mode,
+                           std::string *reason) {
+  std::string local;
+  if (!reason) reason = &local;
+  Keyring kr = loadConfiguredKeyring(legacy_path, mode, reason);
+  if (!reason->empty() && *reason != "ERR_KEYRING_EMPTY") kr.load_refusal = *reason;
+  return kr;
 }
 
 }  // namespace pail_pep_gate
@@ -988,13 +1312,10 @@ Keyring LoadTrustedKeyring(const std::string &, std::string *mode, std::string *
   return Keyring{};
 }
 
-std::string KeyringStatePathFromEnv(const std::string &) { return std::string(); }
-
 TrustApplyResult ApplyPlacedBundle(Keyring *) { return TrustApplyResult{}; }
 
-// StateError, not NoFloor: a build without the trust path cannot rule a
-// rewind out, and "could not check" must not read as "checked, clean" (H-B2).
-WallFloor CheckWallFloor(const std::string &, int64_t) { return WallFloor::StateError; }
+// The floor's reader and judgment are not stubbed: src/wall_floor.cpp needs neither
+// protobuf nor libsodium and gives every flavour the same definitions.
 
 bool PersistWallFloor(const std::string &, int64_t) { return false; }
 

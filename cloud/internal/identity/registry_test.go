@@ -132,7 +132,7 @@ func TestRegistryRG4(t *testing.T) {
 		t.Fatalf("valid file must load: %v", err)
 	}
 	wantRefusal(t, "robots: [", "RG-4", "yaml parse failure")
-	wantRefusal(t, "version: 2\nrobots: []\n", "RG-4", "unsupported version")
+	wantRefusal(t, "version: 3\nrobots: []\n", "RG-4", "unsupported version")
 	wantRefusal(t, "version: 1\nrobots: []\n", "RG-4", "empty registry")
 	wantRefusal(t, `version: 1
 robots:

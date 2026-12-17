@@ -25,6 +25,7 @@
 30	CHECKPOINT	system	signed checkpoint (v1)
 31	CHECKPOINT	system	signed checkpoint (v2)
 32	RECOVERY_TRUNCATE	system	declared cut of a torn tail at startup
+33	CHECKPOINT_PQ	system	ML-DSA-65 proof of a signed checkpoint (v2)
 40	SAFE_STOP	illegitimate	NORMAL→SAFE_STOP on a reported forgery
 41	OPERATOR_EVENT	by_payload	outcome: unlock/revoke success=legitimate · failure=illegitimate attempt
 50	GRAPH_MUTATION	legitimate	authorized change of the site model

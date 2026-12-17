@@ -43,10 +43,11 @@ type BundleEnvelope struct {
 
 // BundlePayload is the signed inner object (base64-wrapped in the envelope).
 type BundlePayload struct {
-	BundleVersion uint64         `json:"bundle_version"`
-	IssuedAtUnix  int64          `json:"issued_at_unix"`
-	ExpiresAtUnix int64          `json:"expires_at_unix"`
-	Keys          []KeyringEntry `json:"keys"`
+	PolicyGeneration uint64         `json:"policy_generation,omitempty"`
+	BundleVersion    uint64         `json:"bundle_version"`
+	IssuedAtUnix     int64          `json:"issued_at_unix"`
+	ExpiresAtUnix    int64          `json:"expires_at_unix"`
+	Keys             []KeyringEntry `json:"keys"`
 
 	// `C16-C2`: 폐기 목록은 **서명된 payload 안에서** 실린다. 봉투에 두면 폐기를
 	// 떼어내는 것이 루트 서명을 깨지 않는다 — 그리고 떼어낸 뒤의 판정은 거부이긴
@@ -60,6 +61,8 @@ type BundlePayload struct {
 }
 
 type bundleState struct {
+	PolicyFloor uint64 `json:"policy_floor,omitempty"`
+	PayloadHash string `json:"payload_sha256,omitempty"`
 	LastVersion uint64 `json:"last_version"`
 	// DC-10 / C3-C7 : the C++ gate's cross-restart wall-clock
 	// rewind floor shares THIS file (a second state file would repeat the
@@ -222,7 +225,7 @@ func LoadKeyringBundle(bundlePath string, rootPub ed25519.PublicKey, statePath s
 	if err != nil {
 		return nil, fmt.Errorf("bundle read: %w", err)
 	}
-	p, _, err := VerifyBundle(raw, rootPub)
+	p, body, err := VerifyConfiguredBundle(raw, rootPub, os.Getenv("PAIL_ROOT_PQ_PUBKEY_FILE"))
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +254,8 @@ func LoadKeyringBundle(bundlePath string, rootPub ed25519.PublicKey, statePath s
 			return nil, fmt.Errorf("bundle state: missing in the production profile (%s) — a missing floor is not a first load; initialise it once with `pail-keyring-sign init-floor`", statePath)
 		}
 	}
-	last, err := readBundleState(statePath)
+	st, err := readFloor(statePath)
+	last := st.LastVersion
 	if err != nil {
 		return nil, err
 	}
@@ -265,8 +269,11 @@ func LoadKeyringBundle(bundlePath string, rootPub ed25519.PublicKey, statePath s
 	// Persist the accepted version only after all checks pass. Do it before
 	// returning so a monotonic floor is recorded even if the caller crashes
 	// while applying the keyring. Equal-version reloads leave the floor as is.
-	if p.BundleVersion > last {
-		if err := writeBundleState(statePath, p.BundleVersion); err != nil {
+	if p.PolicyGeneration < st.PolicyFloor || (last == p.BundleVersion && st.PayloadHash != "" && trustHash(body) != st.PayloadHash) {
+		return nil, errors.New("bundle: policy rollback or version conflict")
+	}
+	if p.BundleVersion > last || p.PolicyGeneration > st.PolicyFloor {
+		if err := writeBundleState(statePath, p.BundleVersion, newFloor(p, body)); err != nil {
 			return nil, err
 		}
 	}
@@ -399,6 +406,26 @@ func parsePayload(payloadBytes []byte) (*BundlePayload, error) {
 	if err := strictDecode(payloadBytes, &p); err != nil {
 		return nil, fmt.Errorf("bundle: parse payload: %w", err)
 	}
+	var legacy struct {
+		BundleVersion uint64        `json:"bundle_version"`
+		Issued        int64         `json:"issued_at_unix"`
+		Expires       int64         `json:"expires_at_unix"`
+		Keys          []legacyEntry `json:"keys"`
+		Revoked       []legacyEntry `json:"revoked_keys"`
+	}
+	if err := strictDecode(payloadBytes, &legacy); err != nil {
+		return nil, err
+	}
+	return validatePayload(p)
+}
+
+type legacyEntry struct {
+	ID   string `json:"key_id"`
+	Pub  string `json:"ed25519_public_key_base64"`
+	Role string `json:"role"`
+}
+
+func validatePayload(p BundlePayload) (*BundlePayload, error) {
 	if p.BundleVersion == 0 {
 		return nil, errors.New("bundle: bundle_version must be >= 1")
 	}
@@ -459,11 +486,11 @@ func InitBundleFloor(bundlePath string, rootPub ed25519.PublicKey, statePath str
 	if err != nil {
 		return 0, fmt.Errorf("bundle read: %w", err)
 	}
-	p, _, err := VerifyBundle(raw, rootPub)
+	p, body, err := VerifyConfiguredBundle(raw, rootPub, os.Getenv("PAIL_ROOT_PQ_PUBKEY_FILE"))
 	if err != nil {
 		return 0, err
 	}
-	b, err := json.Marshal(bundleState{LastVersion: p.BundleVersion})
+	b, err := json.Marshal(newFloor(p, body))
 	if err != nil {
 		return 0, err
 	}
@@ -496,22 +523,30 @@ func InitBundleFloor(bundlePath string, rootPub ed25519.PublicKey, statePath str
 	return p.BundleVersion, nil
 }
 
-func readBundleState(statePath string) (uint64, error) {
+func newFloor(p *BundlePayload, b []byte) bundleState {
+	st := bundleState{LastVersion: p.BundleVersion, PolicyFloor: p.PolicyGeneration}
+	if p.PolicyGeneration > 0 {
+		st.PayloadHash = trustHash(b)
+	}
+	return st
+}
+func readBundleState(path string) (uint64, error) { st, e := readFloor(path); return st.LastVersion, e }
+func readFloor(statePath string) (bundleState, error) {
 	b, err := os.ReadFile(statePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil // first load: no floor yet
+			return bundleState{}, nil // first load: no floor yet
 		}
-		return 0, fmt.Errorf("bundle state read: %w", err)
+		return bundleState{}, fmt.Errorf("bundle state read: %w", err)
 	}
 	var st bundleState
 	if err := json.Unmarshal(b, &st); err != nil {
-		return 0, fmt.Errorf("bundle state parse: %w", err)
+		return bundleState{}, fmt.Errorf("bundle state parse: %w", err)
 	}
-	return st.LastVersion, nil
+	return st, nil
 }
 
-func writeBundleState(statePath string, version uint64) error {
+func writeBundleState(statePath string, version uint64, next ...bundleState) error {
 	// Merged, not literal (DC-10): read what is there, overlay the version,
 	// keep the gate's wall floor. Refusing to clobber an unreadable file is
 	// deliberate — overwriting it would turn "state we cannot read" into
@@ -525,6 +560,10 @@ func writeBundleState(statePath string, version uint64) error {
 		return fmt.Errorf("bundle state read before write: %w", err)
 	}
 	st.LastVersion = version
+	if len(next) > 0 {
+		st.PolicyFloor = next[0].PolicyFloor
+		st.PayloadHash = next[0].PayloadHash
+	}
 	out, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
@@ -535,8 +574,22 @@ func writeBundleState(statePath string, version uint64) error {
 			return fmt.Errorf("bundle state mkdir: %w", err)
 		}
 	}
+	// The temp name is fixed, so a file a killed process left behind is overwritten, never a reason to refuse:
+	// the floor is only ever replaced by the rename below.
 	tmp := statePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("bundle state write tmp: %w", err)
+	}
+	defer os.Remove(tmp)
+	_, err = f.Write(out)
+	if err == nil {
+		err = f.Sync()
+	}
+	if ce := f.Close(); err == nil {
+		err = ce
+	}
+	if err != nil {
 		return fmt.Errorf("bundle state write tmp: %w", err)
 	}
 	if err := os.Rename(tmp, statePath); err != nil {

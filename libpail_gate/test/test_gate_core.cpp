@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 #include "pail_gate/gate_core.hpp"
@@ -299,6 +300,32 @@ static int CaseConstraint() {  // G-ENF-05 (rows per implementation contract, pi
   in.token_info.max_linear_speed_mps = 0.0;
   in.command.linear_norm = 99.0;
   CheckRow("G-ENF-05", "row b: 0 limit blocks (C-B5 — was 'unlimited')", in,
+           Block("ERR_CONSTRAINT", true));
+
+  // The edge of the limit, stated from the rule and not from the code: CA-06 of
+  // the adapter contract refuses a command FASTER than the token's limit, and
+  // G-ENF-05 is falsified by linear_norm > max_linear_speed_mps. So a command
+  // exactly at the limit is within it, the next representable value above is
+  // over it, and the next one below is within it. These rows exist because the
+  // decision sources are compiled with optimisation: a comparison at one unit in
+  // the last place is where a reordered or fused floating-point step would show.
+  in = BaseGrpc();
+  in.command.linear_norm = 1.0;  // limit 1.0
+  CheckRow("G-ENF-05", "linear exactly at the limit permits", in, kPermit);
+
+  in = BaseGrpc();
+  in.command.linear_norm = std::nextafter(1.0, 2.0);
+  CheckRow("G-ENF-05", "linear one step above the limit blocks", in,
+           Block("ERR_CONSTRAINT", true));
+
+  in = BaseGrpc();
+  in.command.linear_norm = std::nextafter(1.0, 0.0);
+  CheckRow("G-ENF-05", "linear one step below the limit permits", in, kPermit);
+
+  // An infinite command is faster than every limit.
+  in = BaseGrpc();
+  in.command.linear_norm = std::numeric_limits<double>::infinity();
+  CheckRow("G-ENF-05", "infinite linear command blocks", in,
            Block("ERR_CONSTRAINT", true));
   return g_failures - before;
 }
