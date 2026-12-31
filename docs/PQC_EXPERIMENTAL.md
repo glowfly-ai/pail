@@ -47,13 +47,39 @@ In the development profile, a gate of Ubuntu 22.04 that is given the second form
 blocks the plans it is given (`ERR_TRUST_UNAVAILABLE`). In a production profile a gate does not start with a trust
 bundle it refuses.
 
+## An Ed25519-only gate on Ubuntu 26.04
+
+The gate image of Ubuntu 26.04 is built with the dual signature on, and in a production profile it does not start
+without a dual-signature trust bundle (`PAIL PREFLIGHT FAIL: S21`). To run a gate on Ubuntu 26.04 in a production
+profile with Ed25519 signatures, build it yourself with the dual signature off, from the root of this repository:
+
+```bash
+docker buildx build --load -f docker/Dockerfile.gate \
+  --build-arg PAIL_ROS_BASE=<the lyrical entry of BASE_IMAGES> \
+  --build-arg PAIL_ROS_RUNTIME_BASE=<the lyrical entry of RUNTIME_BASE_IMAGES> \
+  --build-arg PAIL_GATE_DUAL=OFF -t <your tag> .
+```
+
+The two base images are pinned in `examples/common/ros_distro.py`. `PAIL_GATE_DUAL` takes `auto` (the default: on
+for ROS 2 Lyrical, off for the others), `ON` or `OFF`; any other value stops the build. A gate built with
+`PAIL_GATE_DUAL=OFF`:
+
+- checks Ed25519 signatures only, like the gates of Ubuntu 22.04 and 24.04;
+- starts in a production profile with an Ed25519 trust bundle once its version floor is written
+  (`pail-keyring-sign init-floor`, see `docs/TRUST_OPERATIONS.md`); without the floor it refuses to start
+  (`PAIL PREFLIGHT FAIL: S20 ERR_BUNDLE_STATE:missing`), as every gate in a production profile does;
+- refuses a dual-signature trust bundle and does not start with it (`PAIL PREFLIGHT FAIL: S20 ERR_BUNDLE_SCHEMA`);
+
+The release does not ship this build as an image. It was started in a production profile with an Ed25519 trust
+bundle and permitted a plan, in a container on an ARM64 host; it was not run on a robot.
+
 ## Limits
 
 - **Production.** This release cannot make a dual-signed permit in a production profile: the Issuer refuses a dual
   signature made with a local key, and there is no key custody for production (HSM or KMS) and no procedure to replace
-  the dual-signature keys. The gate of Ubuntu 26.04 does not start in a production profile without a dual-signature
-  trust bundle. So the gate of Ubuntu 26.04 of this release is for the development profile: for trying the feature
-  and for integration work.
+  the dual-signature keys. The gate image of Ubuntu 26.04 does not start in a production profile without a
+  dual-signature trust bundle. So the gate of Ubuntu 26.04 of this release is for the development profile: for trying
+  the feature and for integration work. For Ubuntu 26.04 in a production profile, build the Ed25519-only gate (above).
 - **Renewal tools.** The Python tools that renew a trust bundle (`examples/common/trust_admin.py`,
   `trust_observation.py`, `trust_transaction.py`) take a bundle of at most 32,768 bytes. A bundle with eight
   dual-signature keys is larger. They are not a renewal path for dual-signature bundles in this release.

@@ -58,6 +58,7 @@ const (
 	reportGapReason        = "ERR_REPORT_GAP"
 
 	reportQueueMemCap     = 4096
+	stretchNameNear       = 1000            // ms: a new stretch this close behind the last one's first_ms gets the next one free
 	reportQueueDefaultCap = int64(64 << 20) // 64 MiB disk log
 	reportAttemptTimeout  = 5 * time.Second
 	reportRetryFloor      = 200 * time.Millisecond
@@ -66,6 +67,7 @@ const (
 
 	reportLogFile  = "queue.log"
 	reportHeadFile = "queue.head"
+	reportHeadNext = "next " // second line of queue.head while the log is being rewritten (reportLog.compact)
 	reportGapFile  = "queue.gap"
 )
 
@@ -88,26 +90,40 @@ type gapSummary struct {
 	Dropped  uint64            `json:"dropped"`
 	FirstSeq uint64            `json:"first_seq"`
 	LastSeq  uint64            `json:"last_seq"`
-	FirstMS  int64             `json:"first_ms"`
+	FirstMS  int64             `json:"first_ms"` // decision time of the report dropped first; it never changes (add)
 	LastMS   int64             `json:"last_ms"`
 	Reasons  map[string]uint64 `json:"reasons"`
 	Durable  bool              `json:"durable"`
+	// Sent is the request this summary went out as (proto bytes), pinned from its first attempt until it is
+	// recorded or the summary changes (0.2.11, list row 143). Every resend, also after a restart of the agent, is
+	// the same request: the Issuer marks the second copy duplicate, and readers that pair by report id and digest
+	// count it once. A file written before 0.2.11 has none; the request is made then.
+	Sent []byte `json:"sent,omitempty"`
+	// LastFrame marks the record dropped last (frameMark). The summary and the mark are saved in one step, and that
+	// step is what drops a report: after a start on a folder whose saved head is older, the queue skips up to this
+	// record, which the summary already counts. A file written before 0.2.11 has none; then nothing is skipped.
+	// The same bytes can lie in the log twice (a fatal report written ahead and queued again), so LastEnd says where the
+	// record ended.
+	LastFrame string `json:"last_frame,omitempty"`
+	LastEnd   int64  `json:"last_end,omitempty"`
 }
 
 func (g *gapSummary) add(req *tokenpb.ReportDecisionRequest) {
 	if g.Reasons == nil {
 		g.Reasons = map[string]uint64{}
 	}
-	g.Dropped++
 	seq, ms := req.GetAgentSeq(), req.GetDecidedUnixMs()
+	if g.Dropped == 0 {
+		// Readers know a stretch by its first_ms (G-UIR-06) and add stretches, so it is set once: a later drop with an
+		// older time does not lower it, and a stretch that began with an unreadable record keeps 0.
+		g.FirstMS = ms
+	}
+	g.Dropped++
 	if g.FirstSeq == 0 || (seq != 0 && seq < g.FirstSeq) {
 		g.FirstSeq = seq
 	}
 	if seq > g.LastSeq {
 		g.LastSeq = seq
-	}
-	if g.FirstMS == 0 || (ms != 0 && ms < g.FirstMS) {
-		g.FirstMS = ms
 	}
 	if ms > g.LastMS {
 		g.LastMS = ms
@@ -150,9 +166,18 @@ type reportQueue struct {
 	gap       *gapSummary
 	attempted bool // the head was tried and failed → next attempt is "replayed"
 	degraded  bool // a failure happened and the queue has not drained since: everything behind it waited through an outage
-	closed    bool
-	stopCh    chan struct{}                   // closed once by close(); the cohort guard's workers end on it
-	acks      map[string]func(delivered bool) // P16-L1: callers that want to know when a queued report was confirmed (true) or dropped (false); keyed by fatalKey
+	// gapBehind: the summary was recorded (or refused) but grew while on its way; the grown one goes after one queued
+	// report, so reports and summaries alternate while reports keep overflowing (design revision 6)
+	gapBehind bool
+	// lastStretch is the first_ms of the stretch begun last (countDropLocked)
+	lastStretch int64
+	headSent    bool // the oldest report is on its way: it is not dropped until the attempt is over (trimLocked)
+	pushed      int  // reports pushed since the start, and
+	gapsOut     int  // summaries recorded or refused since then (drain)
+	trimDue     bool // a report came in meanwhile and the queue may be over its cap
+	closed      bool
+	stopCh      chan struct{}                   // closed once by close(); the cohort guard's workers end on it
+	acks        map[string]func(delivered bool) // P16-L1: callers that want to know when a queued report was confirmed (true) or dropped (false); keyed by fatalKey
 	// rejection quarantine accounting (rejected-*.json beside the report log; bounded, P35-L2); under mu
 	quarantineCounted bool
 	quarantineFiles   int
@@ -221,6 +246,8 @@ func newReportQueue(c tokenpb.TokenServiceClient, o reportQueueOptions) (*report
 		q.durable = true
 		if g, err := d.loadGap(); err == nil && g != nil {
 			q.gap = g
+			q.lastStretch = g.FirstMS // its name is taken
+			d.skipThrough(g.LastFrame, g.LastEnd)
 		}
 		log.Printf("robot-agent: report queue: durable log %s (cap %d bytes, pending %d bytes, run=%s)",
 			o.Dir, capBytes, d.liveBytes(), q.runID)
@@ -385,6 +412,7 @@ func (q *reportQueue) push(req *tokenpb.ReportDecisionRequest) {
 	q.stamp(req)
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.pushed++
 	if q.disk != nil {
 		b, err := proto.Marshal(req)
 		if err == nil {
@@ -398,23 +426,46 @@ func (q *reportQueue) push(req *tokenpb.ReportDecisionRequest) {
 			q.durable = false
 			q.mem = append(q.mem, req)
 		} else {
-			for q.disk.liveBytes() > q.disk.capBytes {
-				old, err := q.disk.dropOldest()
-				if err != nil {
-					break
-				}
-				q.recordDropLocked(old)
-			}
 		}
 	} else {
 		q.mem = append(q.mem, req)
-		for len(q.mem) > q.memCap {
-			q.recordDropLocked(q.mem[0])
-			q.mem[0] = nil
-			q.mem = q.mem[1:]
-		}
 	}
+	q.trimLocked()
 	q.cond.Signal()
+}
+
+// trimLocked drops the oldest reports until the queue is within its cap. While the head is on its way it does nothing:
+// that report may be arriving, so it is not one to count as dropped; settledLocked trims when the answer is in.
+func (q *reportQueue) trimLocked() {
+	if q.headSent {
+		q.trimDue = true
+		return
+	}
+	q.trimDue = false
+	if q.disk != nil {
+		off, n := q.disk.head, 0
+		for ; q.disk.size-off > q.disk.capBytes && off < q.disk.size; n++ {
+			off = q.countOldestLocked(off)
+		}
+		if n > 0 {
+			q.letGoLocked(off, n)
+		}
+		return
+	}
+	for len(q.mem) > q.memCap {
+		q.recordDropLocked(q.mem[0])
+		q.mem[0] = nil
+		q.mem = q.mem[1:]
+	}
+}
+
+// settledLocked: the attempt is over, whatever came of it. It trims only what a push left untrimmed meanwhile: a folder
+// taken over with more than the cap in it is delivered, not cut.
+func (q *reportQueue) settledLocked() {
+	q.headSent = false
+	if q.trimDue {
+		q.trimLocked()
+	}
 }
 
 // pushWithAck is push plus a one-shot callback: ack(true) once the issuer
@@ -449,17 +500,56 @@ func (q *reportQueue) ackLocked(req *tokenpb.ReportDecisionRequest, delivered bo
 	ack(delivered)
 }
 
+// dropOldestLocked drops the record at the head of the log.
+func (q *reportQueue) dropOldestLocked() {
+	q.letGoLocked(q.countOldestLocked(q.disk.head), 1)
+}
+
+// countOldestLocked counts the record at off as dropped and returns where the next one begins.
+func (q *reportQueue) countOldestLocked(off int64) int64 {
+	old, mark, end := q.disk.recordAt(off)
+	q.countDropLocked(old)
+	if mark != "" { // a record that cannot even be measured has none: the mark before it stays
+		q.gap.LastFrame, q.gap.LastEnd = mark, end
+	}
+	return end
+}
+
+// letGoLocked moves the head to off, past n records just counted. The order matters (design 3.4): the summary that counts
+// them is saved first, in one step for all of them. Stopped in between, the next start finds the mark and skips them; the
+// other way round they would be gone without being counted.
+func (q *reportQueue) letGoLocked(off int64, n int) {
+	_ = q.disk.saveGap(q.gap)
+	_ = q.disk.advanceTo(off, n) // a head that could not be saved is saved later; the mark covers the time until then
+}
+
+// recordDropLocked counts a dropped report that has no record in the log, and saves the summary.
 func (q *reportQueue) recordDropLocked(old *tokenpb.ReportDecisionRequest) {
+	q.countDropLocked(old)
+	if q.disk != nil {
+		_ = q.disk.saveGap(q.gap)
+	}
+}
+
+// countDropLocked counts one dropped report in the summary; the caller saves it.
+func (q *reportQueue) countDropLocked(old *tokenpb.ReportDecisionRequest) {
 	q.ackLocked(old, false)
-	if q.gap == nil {
+	fresh := q.gap == nil
+	if fresh {
 		q.gap = &gapSummary{}
 	}
 	q.gap.Durable = q.durable
 	q.gap.add(old)
-	q.dropped.Add(1)
-	if q.disk != nil {
-		_ = q.disk.saveGap(q.gap)
+	if fresh && q.gap.FirstMS != 0 {
+		// Reports of one millisecond can begin two stretches one after the other; the second takes the next free one.
+		if d := q.lastStretch - q.gap.FirstMS; d >= 0 && d < stretchNameNear {
+			q.gap.FirstMS = q.lastStretch + 1
+			q.gap.LastMS = max(q.gap.LastMS, q.gap.FirstMS)
+		}
+		q.lastStretch = q.gap.FirstMS
 	}
+	q.gap.Sent = nil // the summary changed: the next attempt is a new request with a new report id
+	q.dropped.Add(1)
 }
 
 // drain keeps the pre-OI-01 promise on a live link — a mutating report never
@@ -468,18 +558,34 @@ func (q *reportQueue) recordDropLocked(old *tokenpb.ReportDecisionRequest) {
 // will not empty until the link returns) or after one attempt timeout. A
 // mutating report must reach the issuer, or fail honestly, within that bound;
 // readers restore order across an outage from agent_seq.
+//
+// It waits for what was there when it was called: every report that waited has left the queue (recorded, refused or
+// dropped), and a summary that waited has gone out. What comes in later is not waited for, or the wait would last to
+// its bound while reports keep coming.
 func (q *reportQueue) drain() {
+	q.mu.Lock()
+	pushed, gapsOut, gapThere := q.pushed, q.gapsOut, q.gap != nil
+	q.mu.Unlock()
 	deadline := time.Now().Add(q.attempt)
 	for time.Now().Before(deadline) {
 		q.mu.Lock()
-		busy := q.inFlight.Load() || len(q.mem) > 0 || q.gap != nil || (q.disk != nil && q.disk.records > 0)
+		later := q.pushed - pushed
+		done := q.waitingLocked() <= later && (!gapThere || q.gapsOut > gapsOut)
 		failing := q.attempted
 		q.mu.Unlock()
-		if !busy || failing {
+		if done || failing {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// waitingLocked is the number of reports in the queue, the one on its way included.
+func (q *reportQueue) waitingLocked() int {
+	if q.disk != nil {
+		return q.disk.records
+	}
+	return len(q.mem)
 }
 
 // kickNow is the reconcile hook: the beacon stream came back, so retry at
@@ -521,14 +627,8 @@ func (q *reportQueue) next() (queueItem, bool) {
 		if q.closed {
 			return queueItem{}, false
 		}
-		if q.gap != nil {
-			g := *q.gap
-			req := &tokenpb.ReportDecisionRequest{
-				RobotId: q.robotID, Decision: tokenpb.Decision_BLOCK, ReasonCode: reportGapReason,
-				Detail: g.detail(), DecidedUnixMs: time.Now().UnixMilli(),
-				AgentRunId: q.runID, AgentSeq: q.seq.Add(1), Delivery: reportDeliveryReplayed,
-			}
-			return queueItem{req: req, isGap: true}, true
+		if q.gap != nil && !(q.gapBehind && q.reportWaitingLocked()) {
+			return queueItem{req: q.gapRequestLocked(), isGap: true}, true
 		}
 		if q.disk != nil {
 			b, err := q.disk.peek()
@@ -536,19 +636,18 @@ func (q *reportQueue) next() (queueItem, bool) {
 				req := &tokenpb.ReportDecisionRequest{}
 				if proto.Unmarshal(b, req) != nil {
 					// Unreadable head: skip it and account for it — never stall on it.
-					_, _ = q.disk.dropOldest()
-					q.recordDropLocked(&tokenpb.ReportDecisionRequest{ReasonCode: "?corrupt"})
+					q.dropOldestLocked()
 					continue
 				}
 				if q.replayedLocked(req) {
 					req.Delivery = reportDeliveryReplayed
 				}
+				q.headSent = true
 				return queueItem{req: req}, true
 			}
 			if err != nil {
 				// Torn/corrupt tail at the head: drop what cannot be read, say so.
-				_, _ = q.disk.dropOldest()
-				q.recordDropLocked(&tokenpb.ReportDecisionRequest{ReasonCode: "?corrupt"})
+				q.dropOldestLocked()
 				continue
 			}
 		} else if len(q.mem) > 0 {
@@ -556,10 +655,66 @@ func (q *reportQueue) next() (queueItem, bool) {
 			if q.replayedLocked(req) {
 				req.Delivery = reportDeliveryReplayed
 			}
+			q.headSent = true
 			return queueItem{req: req}, true
 		}
 		q.cond.Wait()
 	}
+}
+
+// gapRequestLocked is the request the gap summary goes out as. On contract 1 (0.2.11, list row 143) it is a
+// contract-1 report with its own report id, "gap-<run>-<agent_seq>-<first_seq>-<last_seq>-<dropped>", and digest: the Issuer
+// records it as an observation and says so, and the queue moves on. Before, it went on the old wire, the Issuer
+// journaled it and answered not accepted, and the queue sent it again for ever with nothing behind it delivered.
+// The request is made once and pinned (gapSummary.Sent, saved with the summary): every resend is the same request.
+// A queue without contract 1 (memory only, tests) keeps the old form.
+func (q *reportQueue) gapRequestLocked() *tokenpb.ReportDecisionRequest {
+	g := q.gap
+	if len(g.Sent) > 0 {
+		req := &tokenpb.ReportDecisionRequest{}
+		if proto.Unmarshal(g.Sent, req) == nil {
+			return req
+		}
+		log.Printf("robot-agent: report queue: the saved gap summary request is unreadable — made again")
+	}
+	req := &tokenpb.ReportDecisionRequest{
+		RobotId: q.robotID, Decision: tokenpb.Decision_BLOCK, ReasonCode: reportGapReason,
+		Detail: g.detail(), DecidedUnixMs: time.Now().UnixMilli(),
+		AgentRunId: q.runID, AgentSeq: q.seq.Add(1), Delivery: reportDeliveryReplayed,
+	}
+	if q.core == nil {
+		return req
+	}
+	req.ReceiptContractVersion = 1
+	// the agent_seq keeps two look-alike gaps of one run apart (design revision 6)
+	req.ReportId = fmt.Sprintf("gap-%s-%d-%d-%d-%d", q.runID, req.AgentSeq, g.FirstSeq, g.LastSeq, g.Dropped)
+	digest, err := corecomm.ReportDigest(req)
+	if err != nil {
+		log.Printf("robot-agent: report queue: gap summary digest: %v — sent on the old wire", err)
+		return &tokenpb.ReportDecisionRequest{RobotId: req.RobotId, Decision: req.Decision, ReasonCode: req.ReasonCode, Detail: req.Detail,
+			DecidedUnixMs: req.DecidedUnixMs, AgentRunId: req.AgentRunId, AgentSeq: req.AgentSeq, Delivery: req.Delivery}
+	}
+	req.ReportDigest = digest
+	if b, err := proto.Marshal(req); err == nil {
+		g.Sent = b
+		if q.disk != nil {
+			if err := q.disk.saveGap(g); err != nil {
+				log.Printf("robot-agent: report queue: saving the gap summary request: %v", err)
+			}
+		}
+	}
+	return req
+}
+
+// reportWaitingLocked says whether a report waits behind the gap summary.
+func (q *reportQueue) reportWaitingLocked() bool {
+	return q.waitingLocked() > 0
+}
+
+// gapIsSentLocked says whether the gap summary is still the one that went out: on contract 1 its request is pinned
+// until it changes. A queue without contract 1 cannot tell and keeps the old rule (the summary is the one sent).
+func (q *reportQueue) gapIsSentLocked() bool {
+	return q.gap != nil && (q.core == nil || len(q.gap.Sent) > 0)
 }
 
 // replayedLocked: a report is "replayed" when it is sent again after its own
@@ -587,6 +742,11 @@ func (q *reportQueue) pop(it queueItem) {
 		}
 	}()
 	if it.isGap {
+		q.gapsOut++
+		if !q.gapIsSentLocked() {
+			q.gapBehind = true // more reports were dropped while it was on its way: the larger one goes after one report
+			return
+		}
 		q.gap = nil
 		if q.disk != nil {
 			_ = q.disk.clearGap()
@@ -594,20 +754,22 @@ func (q *reportQueue) pop(it queueItem) {
 		return
 	}
 	q.ackLocked(it.req, true)
+	q.gapBehind = false
 	if q.disk != nil {
 		_, _ = q.disk.advance()
-		return
-	}
-	if len(q.mem) > 0 && q.mem[0] == it.req {
+		q.disk.saveHeadInPlace()
+	} else if len(q.mem) > 0 && q.mem[0] == it.req {
 		q.mem[0] = nil
 		q.mem = q.mem[1:]
 	}
+	q.settledLocked()
 }
 
 func (q *reportQueue) failed() {
 	q.mu.Lock()
 	q.attempted = true
 	q.degraded = true
+	q.settledLocked()
 	q.mu.Unlock()
 }
 
@@ -618,10 +780,13 @@ func (q *reportQueue) discardRefused(it queueItem) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.ackLocked(it.req, false)
+	q.attempted = false // this attempt is over: drain waits again
+	q.gapBehind = false // the report went, whatever the answer: the grown summary is next
 	if len(q.mem) > 0 && q.mem[0] == it.req {
 		q.mem[0] = nil
 		q.mem = q.mem[1:]
 	}
+	q.settledLocked()
 }
 
 func (q *reportQueue) run() {
@@ -645,11 +810,22 @@ func (q *reportQueue) run() {
 		// readiness probe's BLOCK ERR_NO_TOKEN was refused, the agent retried it for the whole run, and no later
 		// decision reached the journal (test-supersede 2/8, every B-* precondition unmet).
 		terminal := errors.Is(err, corecomm.ErrTerminalRejected) ||
-			(errors.Is(err, corecomm.ErrRejected) && it.req.GetReceiptContractVersion() == 0 && !it.isGap)
+			(errors.Is(err, corecomm.ErrRejected) && (it.req.GetReceiptContractVersion() == 0 || it.isGap))
+		if terminal && it.isGap {
+			// 0.2.11 (list row 143): a refused gap summary used to be sent again for ever, and nothing behind it was
+			// delivered. It is kept as rejected evidence like any refused report, and the queue goes on.
+			q.setAsideGap(it, response)
+			cancel()
+			q.inFlight.Store(false)
+			backoff = 0
+			continue
+		}
 		if terminal {
-			retained := q.quarantine(it, response) == nil
-			if !retained && it.req.GetReceiptContractVersion() == 0 && !it.isGap {
-				// memory-only queue (PAIL_REPORT_QUEUE_BYTES=0, the operator's explicit opt-out of durability):
+			kept := q.quarantine(it, response)
+			retained := kept == nil
+			if errors.Is(kept, errNoQuarantine) {
+				// memory-only queue (PAIL_REPORT_QUEUE_BYTES=0, the operator's explicit opt-out of durability, or the
+				// log broke while the agent ran):
 				// nothing to retain the refusal in; say so and move on rather than stall the stream.
 				log.Printf("robot-agent: ReportDecision refused by the Issuer and NOT retained (memory-only queue): decision=%v reason=%s token=%s seq=%d — not confirmed, dropped",
 					it.req.Decision, it.req.ReasonCode, it.req.TokenId, it.req.AgentSeq)
@@ -729,12 +905,12 @@ func (q *reportQueue) close() {
 // reportLog — an append-only record log with a persisted head offset.
 //
 // Record: u32 BE length ‖ bytes ‖ u32 BE crc32(bytes). The head offset lives
-// in queue.head (written atomically, at most once a second and when the log
-// empties). On restart everything from the persisted head is sent again — a
-// report acknowledged after the last head write is therefore sent twice, and
-// the issuer's duplicate window turns the second into a `duplicate: true`
-// record rather than a second decision. When the live span exceeds the cap
-// the oldest record is dropped (accounted by the caller); when dead bytes in
+// in queue.head, saved after every recorded report; while reports are dropped
+// it may lag up to a second, and the mark in the gap summary covers that. On
+// restart everything from the saved head (or the mark) is sent again: a report
+// whose answer did not arrive is sent twice, and the issuer's duplicate window
+// turns the second into a `duplicate: true` record rather than a second decision. When the live span exceeds the cap
+// the oldest record is dropped (counted first: dropOldestLocked); when dead bytes in
 // front of the head exceed the cap the live tail is rewritten into a fresh
 // file so the file itself stays bounded.
 // ---------------------------------------------------------------------------
@@ -747,6 +923,8 @@ type reportLog struct {
 	records   int // live records (counted from head on open, then maintained)
 	lastSave  time.Time
 	headDirty bool
+	gapSaves  int  // saves of the gap summary, for the tests
+	headStale bool // the saved head belongs to the file as it was before it was emptied or rewritten
 }
 
 func openReportLog(dir string, capBytes int64) (*reportLog, error) {
@@ -763,11 +941,7 @@ func openReportLog(dir string, capBytes int64) (*reportLog, error) {
 		return nil, err
 	}
 	l := &reportLog{dir: dir, capBytes: capBytes, f: f, size: st.Size()}
-	if b, err := os.ReadFile(filepath.Join(dir, reportHeadFile)); err == nil {
-		if n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && n >= 0 && n <= l.size {
-			l.head = n
-		}
-	}
+	l.head = l.readHead()
 	// Count live records; stop at the first unreadable one (a torn tail from a
 	// crash mid-append) and cut the file there.
 	off := l.head
@@ -789,19 +963,26 @@ func openReportLog(dir string, capBytes int64) (*reportLog, error) {
 
 func (l *reportLog) liveBytes() int64 { return l.size - l.head }
 
-func (l *reportLog) recordLenAt(off int64) (int64, error) {
+func (l *reportLog) recordLenAt(off int64) (int64, error) { return recordLen(l.f, off, l.size) }
+
+func recordLen(f *os.File, off, size int64) (int64, error) {
 	var hdr [4]byte
-	if _, err := l.f.ReadAt(hdr[:], off); err != nil {
+	if _, err := f.ReadAt(hdr[:], off); err != nil {
 		return 0, err
 	}
 	n := int64(binary.BigEndian.Uint32(hdr[:]))
-	if n == 0 || n > 1<<20 || off+4+n+4 > l.size {
+	if n == 0 || n > 1<<20 || off+4+n+4 > size {
 		return 0, errors.New("torn record")
 	}
 	return 4 + n + 4, nil
 }
 
 func (l *reportLog) append(b []byte) error {
+	if l.headStale { // a record may not land where a stale head points past it or into it
+		if err := l.persistHead(true); err != nil {
+			return err
+		}
+	}
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
 	var crc [4]byte
@@ -820,24 +1001,26 @@ func (l *reportLog) append(b []byte) error {
 
 // peek returns the record bytes at the head, nil when empty, or an error when
 // the head record cannot be read (caller drops it).
-func (l *reportLog) peek() ([]byte, error) {
-	if l.head >= l.size {
+func (l *reportLog) peek() ([]byte, error) { return l.peekAt(l.head) }
+
+func (l *reportLog) peekAt(off int64) ([]byte, error) {
+	if off >= l.size {
 		return nil, nil
 	}
 	var hdr [4]byte
-	if _, err := l.f.ReadAt(hdr[:], l.head); err != nil {
+	if _, err := l.f.ReadAt(hdr[:], off); err != nil {
 		return nil, err
 	}
 	n := int64(binary.BigEndian.Uint32(hdr[:]))
-	if n == 0 || n > 1<<20 || l.head+4+n+4 > l.size {
+	if n == 0 || n > 1<<20 || off+4+n+4 > l.size {
 		return nil, errors.New("torn record at head")
 	}
 	b := make([]byte, n)
-	if _, err := l.f.ReadAt(b, l.head+4); err != nil {
+	if _, err := l.f.ReadAt(b, off+4); err != nil {
 		return nil, err
 	}
 	var crc [4]byte
-	if _, err := l.f.ReadAt(crc[:], l.head+4+n); err != nil {
+	if _, err := l.f.ReadAt(crc[:], off+4+n); err != nil {
 		return nil, err
 	}
 	if binary.BigEndian.Uint32(crc[:]) != crc32.ChecksumIEEE(b) {
@@ -853,89 +1036,221 @@ func (l *reportLog) advance() (int64, error) {
 		// Cannot measure it: drop everything up to the end rather than stall.
 		n = l.size - l.head
 	}
-	l.head += n
-	if l.records > 0 {
-		l.records--
-	}
+	return n, l.advanceTo(l.head+n, 1)
+}
+
+// advanceTo moves the head to off, past n records, in one step: the file is emptied or rewritten only after that, so
+// offsets taken before the call hold until all n are past.
+func (l *reportLog) advanceTo(off int64, n int) error {
+	l.head = off
+	l.records = max(l.records-n, 0)
 	l.headDirty = true
 	if l.head >= l.size {
-		return n, l.reset()
+		return l.reset()
 	}
 	if l.head > l.capBytes {
-		return n, l.compact()
+		return l.compact()
 	}
-	return n, l.persistHead(false)
+	return l.persistHead(false)
 }
 
-// dropOldest removes the head record (overflow) and returns it for the gap
-// summary. The decoded request may be nil when the bytes are unreadable.
-func (l *reportLog) dropOldest() (*tokenpb.ReportDecisionRequest, error) {
-	if l.head >= l.size {
-		return nil, io.EOF
-	}
-	b, _ := l.peek()
+// oldest returns the head record.
+func (l *reportLog) oldest() (*tokenpb.ReportDecisionRequest, string) {
+	req, mark, _ := l.recordAt(l.head)
+	return req, mark
+}
+
+// recordAt returns the record at off for the gap summary, its mark, and where it ends. An unreadable record comes back
+// as "?corrupt"; one that cannot be measured reaches to the end of the log (advance drops it so).
+func (l *reportLog) recordAt(off int64) (*tokenpb.ReportDecisionRequest, string, int64) {
 	req := &tokenpb.ReportDecisionRequest{}
-	if b == nil || proto.Unmarshal(b, req) != nil {
+	if b, _ := l.peekAt(off); b == nil || proto.Unmarshal(b, req) != nil {
 		req = &tokenpb.ReportDecisionRequest{ReasonCode: "?corrupt"}
 	}
-	if _, err := l.advance(); err != nil {
-		return req, err
+	n, err := l.recordLenAt(off)
+	if err != nil {
+		return req, "", l.size
 	}
-	return req, nil
+	return req, frameMark(l.f, off, l.size), off + n
 }
 
-// reset — the log is empty: truncate so the file does not grow forever.
+// frameMark names one record by its bytes as they lie in the log (length, body, checksum), so an unreadable record has
+// one too; "" when there is no record at off or its length makes no sense.
+func frameMark(f *os.File, off, size int64) string {
+	n, err := recordLen(f, off, size)
+	if err != nil {
+		return ""
+	}
+	b := make([]byte, n)
+	if _, err := f.ReadAt(b, off); err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:16])
+}
+
+// skipThrough moves the head past the record with this mark that ends at end, if it still lies ahead: the gap summary
+// counts everything up to it. Not found (the head is past it already, or the file was rewritten since) means nothing is to be skipped.
+func (l *reportLog) skipThrough(mark string, end int64) {
+	if mark == "" {
+		return
+	}
+	records := l.records
+	for off := l.head; off < l.size; records-- {
+		n, err := l.recordLenAt(off)
+		if err != nil {
+			return
+		}
+		found := off+n == end && frameMark(l.f, off, l.size) == mark
+		off += n
+		if found {
+			l.head, l.records, l.headDirty = off, records-1, true
+			if l.head >= l.size {
+				_ = l.reset()
+			} else {
+				_ = l.persistHead(true)
+			}
+			return
+		}
+	}
+}
+
+// reset — the log is empty: truncate so the file does not grow forever. The head at the end of the file is saved first;
+// without that the file stays as it is, and a later start reads from the head that was saved last.
 func (l *reportLog) reset() error {
+	l.records = 0
+	if l.size > 0 {
+		l.headDirty = true
+		if err := l.persistHead(true); err != nil {
+			return err
+		}
+	}
 	if err := l.f.Truncate(0); err != nil {
 		return err
 	}
-	l.size, l.head, l.records = 0, 0, 0
+	l.size, l.head = 0, 0
+	l.headStale = true
 	return l.persistHead(true)
 }
 
-// compact rewrites the live tail into a fresh file (dead bytes exceeded the cap).
+// compact rewrites the live tail into a fresh file (dead bytes exceeded the cap). A head offset means one file only, so
+// before the fresh file takes the old one's place, the head file says how to tell them apart (openReportLog reads it).
 func (l *reportLog) compact() error {
-	tmp := filepath.Join(l.dir, reportLogFile+".tmp")
-	out, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	fresh, err := l.writeTail()
 	if err != nil {
 		return err
 	}
+	if err := l.saveHeadBeforeSwap(fresh); err != nil {
+		fresh.Close()
+		return err
+	}
+	if err := l.swap(fresh); err != nil {
+		fresh.Close()
+		return err
+	}
+	return l.persistHead(true)
+}
+
+// writeTail writes the live records into the temporary file.
+func (l *reportLog) writeTail() (*os.File, error) {
+	out, err := os.OpenFile(filepath.Join(l.dir, reportLogFile+".tmp"), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := out.ReadFrom(io.NewSectionReader(l.f, l.head, l.size-l.head)); err != nil {
 		out.Close()
-		return err
+		return nil, err
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()
-		return err
+		return nil, err
 	}
-	if err := os.Rename(tmp, filepath.Join(l.dir, reportLogFile)); err != nil {
-		out.Close()
+	return out, nil
+}
+
+// saveHeadBeforeSwap saves the head of the old file and, on a second line, the mark of the fresh file's first record.
+func (l *reportLog) saveHeadBeforeSwap(fresh *os.File) error {
+	mark := frameMark(fresh, 0, l.size-l.head)
+	if mark == "" {
+		return errors.New("the first record of the rewritten log is unreadable")
+	}
+	return l.writeHead(l.headLine() + reportHeadNext + mark + "\n")
+}
+
+// swap puts the fresh file in the old one's place.
+func (l *reportLog) swap(fresh *os.File) error {
+	if err := os.Rename(filepath.Join(l.dir, reportLogFile+".tmp"), filepath.Join(l.dir, reportLogFile)); err != nil {
 		return err
 	}
 	l.f.Close()
-	l.f = out
+	l.f = fresh
 	l.size -= l.head
 	l.head = 0
-	return l.persistHead(true)
+	l.headStale = true
+	return nil
 }
 
 func (l *reportLog) persistHead(force bool) error {
 	if !force && (!l.headDirty || time.Since(l.lastSave) < reportHeadPersistEach) {
 		return nil
 	}
+	return l.writeHead(l.headLine())
+}
+
+// headLine is the head as it is saved: always as long, so that it can be written over in place.
+func (l *reportLog) headLine() string { return fmt.Sprintf("%020d\n", l.head) }
+
+// saveHeadInPlace saves the head after a report was recorded, each time: a recorded report that is read again after a
+// restart could be counted as dropped. It writes over the file instead of making a new one, which costs a small board
+// far less; a stopped program leaves the old text or the new one. The blanks cover a second line (saveHeadBeforeSwap),
+// which no longer holds. If it fails, the next persistHead saves the head.
+func (l *reportLog) saveHeadInPlace() {
+	if !l.headDirty && !l.headStale {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(l.dir, reportHeadFile), os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if _, err := f.WriteAt([]byte(l.headLine()+strings.Repeat(" ", len(reportHeadNext)+32)+"\n"), 0); err == nil {
+		l.headDirty, l.headStale = false, false
+	}
+}
+
+func (l *reportLog) writeHead(text string) error {
 	tmp := filepath.Join(l.dir, reportHeadFile+".tmp")
-	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(l.head, 10)+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, filepath.Join(l.dir, reportHeadFile)); err != nil {
 		return err
 	}
 	l.lastSave = time.Now()
-	l.headDirty = false
+	l.headDirty, l.headStale = false, false
 	return nil
 }
 
+// readHead returns the saved head of the log as it is now. A second line "next <mark>" was written before the log was
+// to be rewritten: when the log starts with that record, the rewritten file is in place and its head is 0.
+func (l *reportLog) readHead() int64 {
+	b, err := os.ReadFile(filepath.Join(l.dir, reportHeadFile))
+	if err != nil {
+		return 0
+	}
+	first, rest, _ := strings.Cut(string(b), "\n")
+	n, err := strconv.ParseInt(strings.TrimSpace(first), 10, 64)
+	if err != nil || n < 0 || n > l.size {
+		return 0
+	}
+	if mark, ok := strings.CutPrefix(strings.TrimSpace(rest), reportHeadNext); ok && mark == frameMark(l.f, 0, l.size) {
+		return 0
+	}
+	return n
+}
+
 func (l *reportLog) saveGap(g *gapSummary) error {
+	l.gapSaves++
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -965,7 +1280,12 @@ func (l *reportLog) loadGap() (*gapSummary, error) {
 	return g, nil
 }
 
+// clearGap forgets the summary, and with it the mark: the head is saved first. If it cannot be, the file stays; after a
+// restart the same request goes once more and the Issuer marks it duplicate.
 func (l *reportLog) clearGap() error {
+	if err := l.persistHead(true); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(l.dir, reportGapFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

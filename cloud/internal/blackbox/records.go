@@ -111,6 +111,29 @@ const (
 	// binary was configured to check. Record-first strict: a seal the journal
 	// cannot hold must not be answered OK, or "sealed" would mean nothing.
 	RecordConfigSealed uint32 = 61
+	// RecordSoftwareInventory logs one software observation a robot agent
+	// reported (TokenService.ReportSoftware). It never changes authorization.
+	RecordSoftwareInventory uint32 = 62
+	// RecordActionObserved logs one summary of what was observed on a robot
+	// while a permit was live, or while none was (TokenService.ReportActions).
+	// It never changes authorization and does not say that a task succeeded.
+	RecordActionObserved uint32 = 63
+	// RecordIssuerInputs names, by hash, the files the issuer trusts and
+	// loaded at this start: {kind:"ISSUER_INPUTS", record_v, unix_ms,
+	// inputs:[{name, state, sha256?}]}. Record-first: an issuer that cannot
+	// write it does not serve.
+	RecordIssuerInputs uint32 = 64
+	// RecordRobotMode is what the issuer knows about the mode of its robots (0.2.11): one issuer serves robots
+	// that enforce and robots that observe, and handles their reports the same way. The payload kind says which:
+	//   ROBOT_MODES          {record_v, unix_ms, state: loaded|not_configured, observe:[robot...], sha256?} —
+	//                        the robots an operator registered as observing, written at a start, before serving;
+	//                        a robot that is not listed enforces;
+	//   ROBOT_MODE_MISMATCH  {record_v, unix_ms, robot_id, registered_mode, reported_mode, severity, report_id?} —
+	//                        the mode word of a robot's report differs from its registration (once per change);
+	//   ROBOT_MODE_MATCH     {record_v, unix_ms, robot_id, registered_mode, reported_mode, report_id?} —
+	//                        the two agree again.
+	// It never changes authorization and does not say whether a difference was authorized.
+	RecordRobotMode uint32 = 65
 	// AV2 (AV LLD §2.3): RecordLeaseGranted logs each edge-lease grant —
 	// {kind:"LEASE_GRANTED", journal_v, unix_ms, robot_id, chain_id, max_index,
 	//  expiry_ms, issuer_epoch}. A lease IS an authorization grant, so the

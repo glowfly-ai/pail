@@ -27,6 +27,8 @@ const (
 	TokenService_Attest_FullMethodName              = "/pail.token.v1.TokenService/Attest"
 	TokenService_ReportGatewayCensus_FullMethodName = "/pail.token.v1.TokenService/ReportGatewayCensus"
 	TokenService_SealConfig_FullMethodName          = "/pail.token.v1.TokenService/SealConfig"
+	TokenService_ReportSoftware_FullMethodName      = "/pail.token.v1.TokenService/ReportSoftware"
+	TokenService_ReportActions_FullMethodName       = "/pail.token.v1.TokenService/ReportActions"
 )
 
 // TokenServiceClient is the client API for TokenService service.
@@ -53,6 +55,14 @@ type TokenServiceClient interface {
 	// into GetActiveToken (D-13) — and unlike Attest it is sent in every provider
 	// mode, because the run that verifies nothing is the one worth recording.
 	SealConfig(ctx context.Context, in *SealConfigRequest, opts ...grpc.CallOption) (*SealConfigResponse, error)
+	// The robot agent's optional software_inventory module reports what it
+	// measured of the machine manufacturer's software. Evidence only: it never
+	// changes authorization, attestation or the epoch.
+	ReportSoftware(ctx context.Context, in *ReportSoftwareRequest, opts ...grpc.CallOption) (*ReportSoftwareResponse, error)
+	// The robot agent hands over what the action observer saw the robot do while
+	// a permit was live (oss/spec/ACTION_RECORD.md). Evidence only: it never
+	// changes authorization, attestation or the epoch.
+	ReportActions(ctx context.Context, in *ReportActionsRequest, opts ...grpc.CallOption) (*ReportActionsResponse, error)
 }
 
 type tokenServiceClient struct {
@@ -108,6 +118,24 @@ func (c *tokenServiceClient) SealConfig(ctx context.Context, in *SealConfigReque
 	return out, nil
 }
 
+func (c *tokenServiceClient) ReportSoftware(ctx context.Context, in *ReportSoftwareRequest, opts ...grpc.CallOption) (*ReportSoftwareResponse, error) {
+	out := new(ReportSoftwareResponse)
+	err := c.cc.Invoke(ctx, TokenService_ReportSoftware_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *tokenServiceClient) ReportActions(ctx context.Context, in *ReportActionsRequest, opts ...grpc.CallOption) (*ReportActionsResponse, error) {
+	out := new(ReportActionsResponse)
+	err := c.cc.Invoke(ctx, TokenService_ReportActions_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TokenServiceServer is the server API for TokenService service.
 // All implementations must embed UnimplementedTokenServiceServer
 // for forward compatibility
@@ -132,6 +160,14 @@ type TokenServiceServer interface {
 	// into GetActiveToken (D-13) — and unlike Attest it is sent in every provider
 	// mode, because the run that verifies nothing is the one worth recording.
 	SealConfig(context.Context, *SealConfigRequest) (*SealConfigResponse, error)
+	// The robot agent's optional software_inventory module reports what it
+	// measured of the machine manufacturer's software. Evidence only: it never
+	// changes authorization, attestation or the epoch.
+	ReportSoftware(context.Context, *ReportSoftwareRequest) (*ReportSoftwareResponse, error)
+	// The robot agent hands over what the action observer saw the robot do while
+	// a permit was live (oss/spec/ACTION_RECORD.md). Evidence only: it never
+	// changes authorization, attestation or the epoch.
+	ReportActions(context.Context, *ReportActionsRequest) (*ReportActionsResponse, error)
 	mustEmbedUnimplementedTokenServiceServer()
 }
 
@@ -153,6 +189,12 @@ func (UnimplementedTokenServiceServer) ReportGatewayCensus(context.Context, *Gat
 }
 func (UnimplementedTokenServiceServer) SealConfig(context.Context, *SealConfigRequest) (*SealConfigResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SealConfig not implemented")
+}
+func (UnimplementedTokenServiceServer) ReportSoftware(context.Context, *ReportSoftwareRequest) (*ReportSoftwareResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportSoftware not implemented")
+}
+func (UnimplementedTokenServiceServer) ReportActions(context.Context, *ReportActionsRequest) (*ReportActionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportActions not implemented")
 }
 func (UnimplementedTokenServiceServer) mustEmbedUnimplementedTokenServiceServer() {}
 
@@ -257,6 +299,42 @@ func _TokenService_SealConfig_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TokenService_ReportSoftware_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportSoftwareRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TokenServiceServer).ReportSoftware(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TokenService_ReportSoftware_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TokenServiceServer).ReportSoftware(ctx, req.(*ReportSoftwareRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _TokenService_ReportActions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportActionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TokenServiceServer).ReportActions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TokenService_ReportActions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TokenServiceServer).ReportActions(ctx, req.(*ReportActionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TokenService_ServiceDesc is the grpc.ServiceDesc for TokenService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -283,6 +361,14 @@ var TokenService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SealConfig",
 			Handler:    _TokenService_SealConfig_Handler,
+		},
+		{
+			MethodName: "ReportSoftware",
+			Handler:    _TokenService_ReportSoftware_Handler,
+		},
+		{
+			MethodName: "ReportActions",
+			Handler:    _TokenService_ReportActions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

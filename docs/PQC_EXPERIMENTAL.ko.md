@@ -44,12 +44,39 @@ ML-DSA-65 루트 서명도 함께 든 형식입니다. 첫째 형식은 Ubuntu 2
 개발 프로필에서 Ubuntu 22.04의 게이트에 둘째 형식을 주면 게이트가 거부하고(`ERR_BUNDLE_SCHEMA`), 받은 계획을
 막습니다(`ERR_TRUST_UNAVAILABLE`). 운영 프로필의 게이트는 거부한 신뢰 번들로는 기동하지 않습니다.
 
+## Ubuntu 26.04에서 Ed25519만 확인하는 게이트
+
+Ubuntu 26.04의 게이트 이미지는 이중 서명을 켜고 빌드합니다. 그래서 운영 프로필에서는 이중 서명 신뢰 번들 없이 기동하지
+않습니다(`PAIL PREFLIGHT FAIL: S21`). Ubuntu 26.04 게이트를 운영 프로필에서 Ed25519 서명으로 쓰려면 이중 서명을 끄고
+직접 빌드합니다. 이 저장소의 맨 위 폴더에서 실행합니다.
+
+```bash
+docker buildx build --load -f docker/Dockerfile.gate \
+  --build-arg PAIL_ROS_BASE=<BASE_IMAGES의 lyrical 값> \
+  --build-arg PAIL_ROS_RUNTIME_BASE=<RUNTIME_BASE_IMAGES의 lyrical 값> \
+  --build-arg PAIL_GATE_DUAL=OFF -t <태그> .
+```
+
+두 바탕 이미지 값은 `examples/common/ros_distro.py`에 고정되어 있습니다. `PAIL_GATE_DUAL`은 `auto`(기본값: ROS 2
+Lyrical이면 켜고 나머지는 끔), `ON`, `OFF` 중 하나입니다. 다른 값이면 빌드가 멈춥니다. `PAIL_GATE_DUAL=OFF`로 빌드한
+게이트는 이렇게 동작합니다.
+
+- Ubuntu 22.04와 24.04의 게이트처럼 Ed25519 서명만 확인합니다.
+- 버전 하한을 먼저 쓰면(`pail-keyring-sign init-floor`, `docs/TRUST_OPERATIONS.ko.md` 참고) 운영 프로필에서 Ed25519
+  신뢰 번들로 기동합니다. 하한이 없으면 운영 프로필의 다른 게이트와 마찬가지로 기동하지 않습니다
+  (`PAIL PREFLIGHT FAIL: S20 ERR_BUNDLE_STATE:missing`).
+- 이중 서명 신뢰 번들은 거부하고 그 번들로는 기동하지 않습니다(`PAIL PREFLIGHT FAIL: S20 ERR_BUNDLE_SCHEMA`).
+
+이 빌드는 이미지로 배포하지 않습니다. ARM64 호스트의 컨테이너에서 운영 프로필과 Ed25519 신뢰 번들로 기동해 계획을
+허가하는 것까지 확인했습니다. 로봇 실물에서는 돌려 보지 않았습니다.
+
 ## 한계
 
 - **운영.** 이번 판은 운영 프로필에서 이중 서명 허가를 만들 수 없습니다. 이슈어가 로컬 키로 만든 이중 서명을 거부하고,
-  운영용 키 보관(HSM, KMS)이 없고, 이중 서명 키를 교체하는 절차도 없습니다. Ubuntu 26.04의 게이트는 운영 프로필에서
-  이중 서명 신뢰 번들 없이는 기동하지 않습니다. 그래서 이번 판의 Ubuntu 26.04 게이트는 개발 프로필용입니다. 기능을 해 보거나
-  연동 작업을 할 때 씁니다.
+  운영용 키 보관(HSM, KMS)이 없고, 이중 서명 키를 교체하는 절차도 없습니다. Ubuntu 26.04의 게이트 이미지는 운영
+  프로필에서 이중 서명 신뢰 번들 없이는 기동하지 않습니다. 그래서 이번 판의 Ubuntu 26.04 게이트는 개발 프로필용입니다.
+  기능을 해 보거나 연동 작업을 할 때 씁니다. Ubuntu 26.04를 운영 프로필로 쓰려면 위의 Ed25519 전용 게이트를
+  빌드합니다.
 - **갱신 도구.** 신뢰 번들을 갱신하는 Python 도구(`examples/common/trust_admin.py`, `trust_observation.py`,
   `trust_transaction.py`)는 32,768바이트까지의 번들만 받습니다. 이중 서명 키 8개가 든 번들은 그보다 큽니다.
   이번 판에서 이 도구들은 이중 서명 번들의 갱신 경로가 아닙니다.

@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>pail_motion_bridge</name>
-  <version>0.2.10</version>
+  <version>0.2.11</version>
   <description>PAIL motion bridge: forwards /safe_cmd_vel to /drive_cmd_vel only while the permit heartbeat is alive (M4 deadman)</description>
   <maintainer email="security@glowfly.ai">Glowfly</maintainer>
   <license>Apache-2.0</license>
@@ -18,6 +18,10 @@
   <build_depend>pail_gate</build_depend>
   <!-- G61: latency_trace.hpp -->
   <build_depend>pail_pep_gate</build_depend>
+  <!-- to-do row 130: the policy loader of libpail_gate (target pail_gate::policy) reads policy.yaml with yaml-cpp.
+       A build dependency, as in pail_pep_gate: the package's run-time library comes from the shared-library scan,
+       and a run dependency on this key would put the development package into the .deb's Depends -->
+  <build_depend>yaml-cpp</build_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

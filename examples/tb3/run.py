@@ -22,6 +22,10 @@ locked_images = runtime_images(ROOT) if split_distribution(ROOT) else None
 if locked_images:
  a.skip_build = True
  os.environ['PAIL_TB3_CLOUD_IMAGE'] = locked_images['issuer']
+ if 'tb3_gate' not in locked_images:   # 0.2.11: the Humble gate is an optional archive; name it instead of a KeyError
+  from evaluation_runtime import role_image
+  try:role_image(ROOT, 'tb3_gate')
+  except ValueError as ex:print(str(ex),file=sys.stderr);sys.exit(2)
  os.environ['PAIL_TB3_GATE_IMAGE'] = locked_images['tb3_gate']
 elif not (ROOT/'cloud/issuer/cmd/pail_services').is_dir():
  print('Issuer evaluation image is required. Use the matching evaluation bundle.',file=sys.stderr);sys.exit(2)

@@ -68,6 +68,65 @@ type LedgerDetail struct {
 	VerifiedAtMS    int64       `json:"verified_at_ms"`
 	LagRecords      *int64      `json:"index_lag_records"`
 	LastRecord      *LedgerLast `json:"robot_last_record"`
+	RobotMode       *LedgerMode `json:"robot_mode,omitempty"`
+}
+
+// LedgerMode is the mode of one robot as the verified ledger holds it (0.2.11): the mode an operator
+// registered at the issuer, and the mode word of the robot's last report. One issuer serves robots that
+// enforce and robots that observe; an observing robot's gate judges and records, and does not stand between
+// the commands and the base. The block is given for a robot that is registered as observing or whose last
+// word is anything but enforce — a robot that enforces and says so keeps the answer it always had.
+// MISMATCH with severity WARNING is "registered enforce, reports observe" (or a word that is neither mode):
+// that robot does not gate commands, and the list does not say so. It never says whether that was authorized.
+type LedgerMode struct {
+	Registered string `json:"registered"`         // enforce | observe
+	Reported   string `json:"reported,omitempty"` // enforce | observe | invalid
+	State      string `json:"state"`              // MATCH | MISMATCH | NOT_REPORTED
+	Severity   string `json:"severity,omitempty"` // WARNING | NOTICE, on a MISMATCH only
+}
+
+const modeEnforce, modeObserve = "enforce", "observe"
+
+// mode reads the two modes of one robot from the verified part of the walk. p is the robot's fold, nil when
+// its records run past what was verified.
+func (f *LedgerFold) mode(robot string, p *planFold, verified int64) *LedgerMode {
+	// The registration is the last list at or before the verified position. The issuer writes its list again
+	// at every start, so a newer list the verification has not reached must not hide the verified one.
+	registered, found := modeEnforce, false
+	for i := len(f.lists) - 1; i >= 0 && !found; i-- {
+		if f.lists[i].seq <= verified {
+			found = true
+			if f.lists[i].observe[robot] {
+				registered = modeObserve
+			}
+		}
+	}
+	if !found && f.listsDropped {
+		return nil // the verified list is no longer held (more than modeListsKept newer ones): say nothing, do not guess
+	}
+	reported := ""
+	if p != nil {
+		reported = p.modeWord
+	}
+	if reported != "" && reported != modeEnforce && reported != modeObserve {
+		reported = "invalid" // the robot's own word is not shown
+	}
+	if registered == modeEnforce && (reported == "" || reported == modeEnforce) {
+		return nil
+	}
+	m := &LedgerMode{Registered: registered, Reported: reported}
+	switch {
+	case reported == "":
+		m.State = "NOT_REPORTED"
+	case reported == registered:
+		m.State = "MATCH"
+	default:
+		m.State, m.Severity = "MISMATCH", "NOTICE"
+		if registered == modeEnforce || reported == "invalid" {
+			m.Severity = "WARNING"
+		}
+	}
+	return m
 }
 
 type ledgerPayload struct {
@@ -96,6 +155,10 @@ type ledgerPayload struct {
 	Delivery  string `json:"delivery"`
 	Duplicate bool   `json:"duplicate"`
 	Gap       bool   `json:"gap"`
+	// the mode of a robot (0.2.11): the gate's word on a decision, the issuer's list, the word in a mismatch record
+	EffectiveMode string    `json:"effective_mode"`
+	Observe       *[]string `json:"observe"`
+	ReportedMode  string    `json:"reported_mode"`
 }
 type planFold struct {
 	state, planID, chainID string
@@ -108,6 +171,7 @@ type planFold struct {
 	ms                     uint64
 	last                   LedgerLast
 	lastSeq                int64
+	modeWord               string // the mode word of the robot's last record that carried one; not a plan fact, kept across plans
 }
 
 // LedgerFold is the per-robot reading of one verification walk. It keeps the
@@ -120,7 +184,20 @@ type LedgerFold struct {
 	overflow  bool
 	decisions map[string]*decisionList
 	fleet     *decisionList
+	// lists are the last ROBOT_MODES records of the walk, oldest first: the declared robots registered as
+	// observing at the issuer and the record's place in the ledger. listsDropped says an older one was let go.
+	lists        []modeList
+	listsDropped bool
 }
+
+// modeList is one ROBOT_MODES record. modeListsKept bounds how many the fold holds: the issuer writes one per
+// start, and only the last one at or before the verified position is read.
+type modeList struct {
+	seq     int64
+	observe map[string]bool
+}
+
+const modeListsKept = 8
 
 // NewLedgerFold starts the reading of one walk for the robots this collector's
 // source map declares.
@@ -161,6 +238,20 @@ func (f *LedgerFold) Record(r LedgerRecord) {
 		return
 	}
 	f.decide(r, x)
+	if r.Kind == "ROBOT_MODE" && x.Kind == "ROBOT_MODES" && x.Observe != nil {
+		// The issuer's list of this start replaces the one before. Only declared robots are kept, so the
+		// size stays bounded by the source map whatever the record holds.
+		l := modeList{seq: r.Seq, observe: map[string]bool{}}
+		for _, id := range *x.Observe {
+			if f.declared[id] {
+				l.observe[id] = true
+			}
+		}
+		if f.lists = append(f.lists, l); len(f.lists) > modeListsKept {
+			f.lists, f.listsDropped = f.lists[1:], true
+		}
+		return
+	}
 	if x.RobotID == "" {
 		return
 	}
@@ -185,6 +276,12 @@ func (f *LedgerFold) Record(r LedgerRecord) {
 		kind = x.Kind
 	}
 	p.last, p.lastSeq = LedgerLast{Seq: strconv.FormatInt(r.Seq, 10), Kind: kind, MS: int64(r.Ms)}, r.Seq
+	switch {
+	case r.Kind == "GATE_DECISION" && x.EffectiveMode != "":
+		p.modeWord = x.EffectiveMode
+	case r.Kind == "ROBOT_MODE" && (x.Kind == "ROBOT_MODE_MISMATCH" || x.Kind == "ROBOT_MODE_MATCH") && x.ReportedMode != "":
+		p.modeWord = x.ReportedMode
+	}
 	current := x.ChainID != "" && x.ChainID == p.chainID
 	switch r.Kind {
 	case "PLAN_ACCEPTED":
@@ -418,6 +515,9 @@ func (c *Collector) ledgerFacets(p Provider, robot string, now time.Time) (strin
 				last := fold.last
 				d.LastRecord = &last
 				f.Observed = ptr(last.MS)
+			}
+			if verified := s.verdict.VerifiedSeq; verified > 0 && s.fold != nil {
+				d.RobotMode = s.fold.mode(robot, fold, verified)
 			}
 			f.Ledger = d
 		} else {

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Glowfly Identity Systems Co.,Ltd
-"""Stand-in nodes of the dual-signature trial. There is no robot: nothing subscribes to the gate's output.
+"""Stand-in nodes of the dual-signature trial. There is no robot: the listener throws the gate's output away.
 
 planner   publishes a small velocity request on /cmd_vel ten times a second and prints every change of the gate state
           (one JSON line: state, reason, chain, token), which is how run.py sees a PERMIT or a refusal.
 sensor    publishes a matching evidence message and an OK safety state twenty times a second (synthetic inputs).
+listener  subscribes to the gate's output /safe_cmd_vel in the place of the motion bridge and throws every command away.
+          It publishes nothing. Without a listener the gate refuses every command (ERR_OUTPUT_UNHEARD).
 """
 import json
 import sys
@@ -46,12 +48,21 @@ def sensor():
     return node
 
 
+def listener():
+    node = rclpy.create_node('motion_bridge_node')          # the name the policy of the Core lets listen to the gate
+    node.create_subscription(Twist, '/safe_cmd_vel', lambda message: None, 10)
+    return node
+
+
+ROLES = {'planner': planner, 'sensor': sensor, 'listener': listener}
+
+
 def main():
     role = sys.argv[1] if len(sys.argv) > 1 else ''
-    if role not in ('planner', 'sensor'):
-        raise SystemExit('usage: robot.py planner|sensor')
+    if role not in ROLES:
+        raise SystemExit('usage: robot.py ' + '|'.join(ROLES))
     rclpy.init()
-    node = planner() if role == 'planner' else sensor()
+    node = ROLES[role]()
     print(json.dumps({'t': round(time.time(), 3), 'ready': role}), flush=True)
     rclpy.spin(node)
 

@@ -1,6 +1,8 @@
 {
-  "_comment": "Example operator declaration for core_readiness.py --manifest (spec/CORE_COMM.md, R). Every value below is a placeholder the operator replaces from the running rig and then reviews; the file must be owned by root or the caller and not group/world writable (UNTRUSTED_DECLARATION otherwise). The declaration states what the operator expects; core_readiness.py reports READY only when both status sockets, the gateway probe and the driver container agree with it twice in a row. It is topology and input readiness, never observed physical execution.",
+  "_comment": "Example operator declaration for core_readiness.py --manifest (spec/CORE_COMM.md, R). Every value below is a placeholder the operator replaces from the running rig and then reviews; the file must be owned by root or the caller and not group/world writable (UNTRUSTED_DECLARATION otherwise). The declaration states what the operator expects; core_readiness.py reports READY only when the status sockets, the gateway probe and the driver container agree with it twice in a row. It is topology and input readiness, never observed physical execution. `arrangement` says how the robot is wired: `chain` (the gate stands between the commands and the base: gate_mode enforce, the default when the field is absent) or `tap` (the base reads the commands itself and the gate only listens: gate_mode observe). The gate must report the mode that belongs to the arrangement, and the programs it reports as subscribers of the command topic must be the gate itself (`node` of its component) and the nodes listed in `command_readers`, nobody else. For a chain leave `command_readers` empty unless a recorder reads the commands; a base that reads them beside the gate is reported as UNDECLARED_COMMAND_READER. For a tap list the base in `command_readers`, declare the gate alone under `components` with the endpoints cmd, evidence and safety only, and nothing may subscribe the gate's outputs (a tap in which the action observer reads the permit topic cannot be declared ready in this release).",
   "version": 1,
+  "arrangement": "chain",
+  "command_readers": [],
   "robot_id": "robot-01",
   "deployment_id": "00000000-0000-4000-8000-000000000000",
   "components": [
@@ -13,6 +15,7 @@
       "deployment_id": "00000000-0000-4000-8000-000000000000",
       "boot_id": "<docker exec pailhw-gate cat /proc/sys/kernel/random/boot_id>",
       "config_generation": "<config_generation reported by the gate status socket>",
+      "node": {"node_name": "<the gate's own node name: pep_gate_node>", "node_namespace": "/"},
       "endpoints": {
         "cmd":      {"node_name": "<publisher node of the command topic>",  "node_namespace": "/"},
         "evidence": {"node_name": "<publisher node of the evidence topic>", "node_namespace": "/"},

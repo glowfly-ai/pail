@@ -336,6 +336,8 @@ type policyFile struct {
 		BlackboxYears   *int `yaml:"blackbox_years" polclass:"issuer_only"`
 		AnchorYears     *int `yaml:"anchor_years" polclass:"issuer_only"`
 		LowerBoundYears *int `yaml:"lower_bound_years" polclass:"issuer_only"`
+		// Optional, default 1 (retention.go).
+		DecisionDataYears *int `yaml:"decision_data_years" polclass:"issuer_only"`
 	} `yaml:"retention" polclass:"container"`
 
 	// AS-5: revocation-storm hysteresis. `issuer_only` — the gate never reads
@@ -462,7 +464,7 @@ func LoadPolicy(path string) (*Policy, []byte, error) {
 		}
 		p.Retention = ret
 	} else {
-		ret, err := validateRetention(doc.Retention.BlackboxYears, doc.Retention.AnchorYears, doc.Retention.LowerBoundYears)
+		ret, err := validateRetention(doc.Retention.BlackboxYears, doc.Retention.AnchorYears, doc.Retention.LowerBoundYears, doc.Retention.DecisionDataYears)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -54,8 +54,8 @@ func TestGCTR05_RecordTypesFrozen(t *testing.T) {
 		byNum[uint32(num)] = name
 	}
 	// 2026-09-04 AL-2(implementation contract D5): 12 RecordContextSealed · 13 RecordPlanRejected. 19 → 21.
-	if len(scanned) != 24 {
-		t.Fatalf("records.go 스캔 %d종 — 24종이어야 한다 (기존 23종 + RecordCheckpointPQ 33)", len(scanned))
+	if len(scanned) != 28 {
+		t.Fatalf("records.go scan found %d types; want 28 (27 before + RecordRobotMode 65, 2026-12-26)", len(scanned))
 	}
 
 	// ② 컴파일된 상수 대조 — 스캔 정규식의 오독 방지.
@@ -78,6 +78,10 @@ func TestGCTR05_RecordTypesFrozen(t *testing.T) {
 		"RecordContextProvenance": blackbox.RecordContextProvenance,
 		"RecordAttestation":       blackbox.RecordAttestation,
 		"RecordConfigSealed":      blackbox.RecordConfigSealed,
+		"RecordSoftwareInventory": blackbox.RecordSoftwareInventory, // 1.1.9 supplement S1
+		"RecordActionObserved":    blackbox.RecordActionObserved,    // 2026-12-22
+		"RecordIssuerInputs":      blackbox.RecordIssuerInputs,      // 2026-12-22
+		"RecordRobotMode":         blackbox.RecordRobotMode,         // 2026-12-26
 		"RecordLeaseGranted":      blackbox.RecordLeaseGranted,
 		"RecordLeaseReconciled":   blackbox.RecordLeaseReconciled,
 		"RecordFleetCensus":       blackbox.RecordFleetCensus,

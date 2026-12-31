@@ -7,7 +7,7 @@
 // the journal already holds "what would have been blocked" and UIR is a read,
 // not a new measurement path).
 //
-// Three things this tool refuses to do, each because doing it would publish a
+// Four things this tool refuses to do, each because doing it would publish a
 // number that reads as fact:
 //
 //  1. It does not count decision RECORDS as interruptions. A gate deciding at
@@ -29,6 +29,30 @@
 //     UIR look better, which is the dangerous direction. They are counted into
 //     their own bucket and printed next to the rate.
 //
+//  4. It does not count a GATE_DECISION RECORD that is not a decision (list row
+//     137). For an ordinary report the Issuer writes two records: the report,
+//     and its durable receipt marked core_comm_record_confirmation
+//     (spec/CORE_COMM.md: "the durable receipt record, not another
+//     authorization event"). A receipt with its report before it — same robot,
+//     same report id, same report digest, one to one — is not counted; one
+//     without a report stands for the report, so no decision is lost. One
+//     report is counted once: a record of a report that was already counted
+//     (the same three values) is a repeated report, whether the Issuer marked
+//     it duplicate or not — the Issuer remembers the reports it has seen in
+//     memory only, so after its restart a report sent again carries no mark.
+//     A report marked gap is the robot agent's summary of reports it had to
+//     drop, not a decision of the gate. The agent sends the summary of one
+//     stretch again, grown or not, until it is recorded, also after its own
+//     restart under a new run id; the stretch keeps the decision time of its
+//     first dropped report (first_ms in the detail). So the dropped reports are
+//     counted per stretch (robot, first_ms): the largest number of a stretch,
+//     stretches added (0.2.11). Summaries without that time (only unreadable
+//     records) fall into one stretch of their robot. The help (usage) names
+//     when the number can be off, and in which direction.
+//     Every record ends in exactly one of four printed counts: decisions,
+//     confirmation records, repeated reports, gap reports.
+//     Measured on a real journal: 843 reports had read as 1,677 decisions.
+//
 // Integrity is a precondition, not a footnote: records arrive through
 // blackbox.WalkDir, which verifies the hash chain, and a chain error aborts
 // before any count is emitted. That is NOT an independent audit — this tool
@@ -48,8 +72,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/glowfly/pail/services/internal/blackbox"
@@ -79,6 +106,15 @@ type gateDecision struct {
 	EffectiveMode   *string `json:"effective_mode"`
 	ChainAttributed *bool   `json:"chain_attributed"`
 	UnixMs          uint64  `json:"unix_ms"`
+
+	// What a receipt is matched by, and what marks a record that is not a decision.
+	RobotID         string `json:"robot_id"`
+	ReportID        string `json:"report_id"`
+	ReportDigestHex string `json:"report_digest_hex"`
+	Confirmation    bool   `json:"core_comm_record_confirmation"`
+	Duplicate       bool   `json:"duplicate"`
+	Gap             bool   `json:"gap"`
+	Detail          string `json:"detail"`
 }
 
 type episode struct {
@@ -125,22 +161,50 @@ type modeStats struct {
 }
 
 type report struct {
-	Dir             string                `json:"dir"`
-	TotalRecords    int                   `json:"total_records"`
-	GateDecisions   int                   `json:"gate_decisions"`
-	IssuedActions   int                   `json:"issued_actions"`
-	AcceptedActions int                   `json:"accepted_actions"`
-	TornTail        bool                  `json:"torn_tail"`
-	Modes           map[string]*modeStats `json:"modes"`
-	UIREpisodes     *float64              `json:"uir_episodes_per_action"`
-	UIRReasonRuns   *float64              `json:"uir_reason_runs_per_action"`
-	Incomputable    string                `json:"incomputable_reason,omitempty"`
-	modeOrder       []string
+	Dir           string `json:"dir"`
+	TotalRecords  int    `json:"total_records"`
+	GateDecisions int    `json:"gate_decisions"`
+	// List row 137: what the GATE_DECISION records were, apart from the decisions counted above.
+	GateDecisionRecords int                   `json:"gate_decision_records"`
+	Confirmations       int                   `json:"confirmations"`
+	ConfirmationOnly    int                   `json:"confirmation_only"`
+	Duplicates          int                   `json:"duplicates"`
+	GapReports          int                   `json:"gap_reports"`
+	GapRobots           int                   `json:"gap_robots"`
+	ReportsLost         uint64                `json:"reports_lost"`
+	GapReportsUncounted int                   `json:"gap_reports_uncounted"`
+	IssuedActions       int                   `json:"issued_actions"`
+	AcceptedActions     int                   `json:"accepted_actions"`
+	TornTail            bool                  `json:"torn_tail"`
+	Modes               map[string]*modeStats `json:"modes"`
+	UIREpisodes         *float64              `json:"uir_episodes_per_action"`
+	UIRReasonRuns       *float64              `json:"uir_reason_runs_per_action"`
+	Incomputable        string                `json:"incomputable_reason,omitempty"`
+	modeOrder           []string
+}
+
+// usage is the help. It names when "dropped at least N" is not a floor (spec/CORE_COMM.md; G-UIR-06).
+func usage(w io.Writer) {
+	fmt.Fprint(w, `usage: uir_report -dir DIR [-json]
+  -dir DIR   blackbox segment directory (required)
+  -json      emit the report as JSON instead of text
+
+"dropped at least N decision reports" adds up what the robot agents' gap reports say.
+N can be more than were lost:
+  - a report that arrived while its answer was lost may be counted as dropped too,
+    at most one for each lost answer;
+  - gap reports of an agent before 0.2.11 may count reports that arrived;
+  - the first start on a folder of such an agent may count up to one second of
+    reports again.
+N can be fewer than were lost: when records of the agent's queue file cannot be
+read, or when the robot's clock went back by more than a second.
+`)
 }
 
 func main() {
 	dir := flag.String("dir", "", "blackbox segment directory (required)")
 	asJSON := flag.Bool("json", false, "emit the report as JSON instead of text")
+	flag.Usage = func() { usage(flag.CommandLine.Output()) }
 	flag.Parse()
 
 	if err := validateArgs(flag.Args(), *dir); err != nil {
@@ -193,6 +257,7 @@ func build(dir string) (*report, error) {
 	rep := &report{Dir: dir, Modes: map[string]*modeStats{}}
 	issued := map[string]bool{}
 	accepted := map[string]bool{}
+	st := &recordState{unconfirmed: map[string]int{}, seen: map[string]bool{}, gaps: map[string]uint64{}, gapRobots: map[string]bool{}}
 
 	torn, err := blackbox.WalkDir(dir, func(r blackbox.Record) error {
 		rep.TotalRecords++
@@ -217,8 +282,11 @@ func build(dir string) (*report, error) {
 			if gd.UnixMs == 0 {
 				gd.UnixMs = r.UnixMs
 			}
-			rep.GateDecisions++
-			rep.ingest(gd)
+			rep.GateDecisionRecords++
+			if rep.isDecision(gd, st) {
+				rep.GateDecisions++
+				rep.ingest(gd)
+			}
 		}
 		return nil
 	})
@@ -234,6 +302,117 @@ func build(dir string) (*report, error) {
 	}
 	rep.computeRate()
 	return rep, nil
+}
+
+// reportKey is what a receipt is matched with its report by. A record without a
+// report id has no key: it is matched with nothing.
+func reportKey(gd gateDecision) string {
+	if gd.ReportID == "" {
+		return ""
+	}
+	return gd.RobotID + "\x00" + gd.ReportID + "\x00" + gd.ReportDigestHex
+}
+
+// recordState is what isDecision remembers from the records before.
+type recordState struct {
+	unconfirmed map[string]int    // report records that no receipt has been matched with yet, by reportKey
+	seen        map[string]bool   // reports already counted or already known as repeated, by reportKey
+	gaps        map[string]uint64 // the largest dropped number stated for each stretch, by gapStretch
+	gapRobots   map[string]bool   // robots with a gap report
+}
+
+// isDecision says whether a GATE_DECISION record is a decision of the gate, and
+// counts it where it is not. The record ends in exactly one of: a decision
+// (true), a confirmation record, a repeated report, a gap report.
+func (r *report) isDecision(gd gateDecision, st *recordState) bool {
+	key := reportKey(gd)
+	lone := false
+	if gd.Confirmation {
+		if key != "" && st.unconfirmed[key] > 0 {
+			if st.unconfirmed[key]--; st.unconfirmed[key] == 0 {
+				delete(st.unconfirmed, key) // nearly every report: keep the map as small as the open ones
+			}
+			r.Confirmations++
+			return false
+		}
+		// No report record before it in this journal (the journal was cut
+		// between the two, or the first write failed): it stands for the report
+		// and goes on as one. It is not itself matched by a later receipt.
+		lone = true
+	} else if key != "" {
+		st.unconfirmed[key]++ // a repeated report and a gap report have their receipts too
+	}
+	// One report is counted once. The Issuer marks a report that arrived again
+	// only while it remembers the first arrival, and it remembers in memory:
+	// after its restart the same report is a plain record. The key tells.
+	repeated := gd.Duplicate || (key != "" && st.seen[key])
+	if key != "" {
+		st.seen[key] = true
+	}
+	if repeated {
+		r.Duplicates++
+		return false
+	}
+	if gd.Gap {
+		r.GapReports++
+		if !st.gapRobots[gd.RobotID] {
+			r.GapRobots++
+			st.gapRobots[gd.RobotID] = true
+		}
+		stretch := gapStretch(gd.RobotID, gd.Detail)
+		prev := st.gaps[stretch]
+		n, ok := gapDropped(gd.Detail)
+		if !ok {
+			r.GapReportsUncounted++
+			return false
+		}
+		// Counted per stretch (0.2.11 delivery queues, design revision 8): the robot
+		// agent sends the summary of one stretch again, grown or not, until it is
+		// recorded, and after its restart it goes on with the summary it saved; the
+		// stretch keeps the decision time of the report it dropped first (first_ms).
+		// So the largest number of a stretch counts, and stretches are added: under
+		// steady overflow a robot has many. A summary without first_ms (or 0: only
+		// unreadable records) falls into one stretch of its robot, a floor.
+		if n > prev {
+			if add := n - prev; r.ReportsLost > math.MaxUint64-add {
+				r.ReportsLost = math.MaxUint64
+			} else {
+				r.ReportsLost += add
+			}
+			st.gaps[stretch] = n
+		}
+		return false
+	}
+	if lone {
+		r.ConfirmationOnly++
+	}
+	return true
+}
+
+// gapStretch names the stretch a gap report tells of: its robot and the first_ms of
+// its detail ("gap:dropped=...;first_ms=<ms>;..."); without a readable non-zero
+// first_ms, one stretch of the robot.
+func gapStretch(robot, detail string) string {
+	for _, part := range strings.Split(detail, ";") {
+		if v, ok := strings.CutPrefix(part, "first_ms="); ok {
+			if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms != 0 {
+				return robot + "\x00" + strconv.FormatInt(ms, 10)
+			}
+		}
+	}
+	return robot + "\x00?"
+}
+
+// gapDropped reads the number of dropped reports from the detail of a gap
+// report, which the robot agent writes as "gap:dropped=<n>;first_seq=...".
+func gapDropped(detail string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(detail, "gap:dropped=")
+	if !ok {
+		return 0, false
+	}
+	digits, _, _ := strings.Cut(rest, ";")
+	n, err := strconv.ParseUint(digits, 10, 64)
+	return n, err == nil
 }
 
 func chainIDOf(payload []byte) (string, bool) {
@@ -380,6 +559,32 @@ func (r *report) computeRate() {
 	r.UIRReasonRuns = &rr
 }
 
+// notCountedText says which GATE_DECISION records were not counted as decisions.
+// A journal without receipts, repeated reports and gap reports gets no line.
+func (r *report) notCountedText() string {
+	var b strings.Builder
+	if r.GateDecisionRecords != r.GateDecisions || r.ConfirmationOnly > 0 {
+		fmt.Fprintf(&b, "Not counted as decisions: confirmation records %d (the Issuer's durable receipt of a report "+
+			"it already journaled), repeated reports %d, gap reports %d.\n", r.Confirmations, r.Duplicates, r.GapReports)
+		fmt.Fprintf(&b, "Check: GATE_DECISION records %d = decisions %d + confirmation records %d + repeated reports %d + gap reports %d.\n",
+			r.GateDecisionRecords, r.GateDecisions, r.Confirmations, r.Duplicates, r.GapReports)
+	}
+	if r.ConfirmationOnly > 0 {
+		fmt.Fprintf(&b, "Confirmation records without a report record before them in this journal: %d. Each is counted as the "+
+			"report it confirms.\n", r.ConfirmationOnly)
+	}
+	if r.GapReports > 0 {
+		unread := ""
+		if r.GapReportsUncounted > 0 {
+			unread = fmt.Sprintf(" Gap reports without a readable number: %d.", r.GapReportsUncounted)
+		}
+		fmt.Fprintf(&b, "WARNING: gap reports %d (robots %d) say the robot agent dropped at least %d decision reports before "+
+			"they reached the Issuer.%s Those decisions are not in this journal: the counts below are a floor, and the rate "+
+			"can be off either way.\n", r.GapReports, r.GapRobots, r.ReportsLost, unread)
+	}
+	return b.String()
+}
+
 func strOr(p *string, def string) string {
 	if p == nil {
 		return def
@@ -397,8 +602,10 @@ func (r *report) text() string {
 		fmt.Fprintf(&b, "⚠ 마지막 세그먼트의 꼬리가 잘려 있다 — 그 뒤 레코드는 이 집계에 없다. "+
 			"아래 수는 하한이다.\n")
 	}
-	fmt.Fprintf(&b, "레코드 %d건 · GATE_DECISION %d건 · 발급된 action %d · 계획수락 action %d\n\n",
+	fmt.Fprintf(&b, "레코드 %d건 · GATE_DECISION %d건 · 발급된 action %d · 계획수락 action %d\n",
 		r.TotalRecords, r.GateDecisions, r.IssuedActions, r.AcceptedActions)
+	b.WriteString(r.notCountedText())
+	b.WriteString("\n")
 
 	modes := append([]string(nil), r.modeOrder...)
 	sort.Strings(modes)

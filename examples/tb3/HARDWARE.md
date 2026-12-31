@@ -13,9 +13,9 @@ is claimed.
 2. Work on a writable copy of `pail-core/`; commands below run from that copy.
    Set `PAIL_HW_STATE=/tmp/hw-state`. Use the matching image IDs from
    `images.lock.json`; the tags below name this release (the Linux amd64 bundle's tags carry an `-amd64` suffix).
-3. Operator Issuer: `pail/issuer-eval:0.2.10`. Robot services:
-   `pail/core-microduck:0.2.10` (contains the public agent, no Issuer).
-   Gate base: `pail/core-tb3-gate:0.2.10`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
+3. Operator Issuer: `pail/issuer-eval:0.2.11`. Robot services:
+   `pail/core-microduck:0.2.11` (contains the public agent, no Issuer).
+   Gate base: `pail/core-tb3-gate:0.2.11`. Add the vendor driver using hardware/Dockerfile and this matching gate image.
 4. Build host-native console tools **on macOS or Linux** (Go 1.27.2+ and cached or
    online Go dependencies required):
 
@@ -73,9 +73,9 @@ responsibility. Section 8 lists what the maintainers measured.
 - The vendor driver image: built on the operator PC from that gate image and loaded on the robot:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.10 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.11 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.10 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.11 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 The Dockerfile adds only `ros-humble-turtlebot3-node` and `ros-humble-turtlebot3-bringup` to
@@ -105,6 +105,23 @@ The demo generates an all-in-one development configuration. **Do not copy it to 
 export PAIL_HW_STATE=/path/to/demo/state PAIL_HW_ROBOT_ID=robot-01
 examples/tb3/hardware/issuer_host.sh robot-config /tmp/robot-config
 ```
+
+For a proof of concept in observe mode (the base driver keeps reading `/cmd_vel`; the gate judges and records every
+command and holds nothing back), add `--mode observe`. The folder then says `gate_mode: observe` in `policy.yaml`,
+and the driver's enclave may also subscribe `/cmd_vel`: its permission is signed again with the keystore's
+permissions CA, in the new folder only. Such a folder is installed with `pail-setup install --accept-observe`; the
+steps are in `docs/INSTALL_APT.md`, "Switching between enforce and observe". Do not give such a folder to the start
+script of this document: `start_demo_rig.sh` runs the enforce chain only and answers `REFUSED`, also when the
+`gate_mode: observe` line was taken out by hand and the driver's permission for `/cmd_vel` is still in the folder.
+When the user of the script cannot read the folder, the script checks it as uid 10001 in the gate image. It also answers
+`REFUSED` when that check fails.
+
+The Issuer keeps the registered mode of each robot. After making an observe folder, run
+`issuer_host.sh robot-mode observe`: it puts the robot (`PAIL_HW_ROBOT_ID`) on the Issuer's mode list,
+`runtime/config/robot_modes.yaml` of the state folder. `issuer_host.sh robot-mode enforce` takes it off; a robot that is
+not listed enforces. `up` hands the list to the Issuer, which reads it at its start, so run `down` and `up` after a
+change. `robot-config` itself writes nothing into the state folder. What the Issuer does with the list is in
+`docs/INSTALL_APT.md`, "What to know about observe mode".
 
 | Kept for the robot | Left on the operator PC |
 |---|---|
@@ -153,7 +170,7 @@ Then, **on the robot**, with the wheels raised (or the floor cleared, §7):
 echo raised > pail-hw/control/hardware_confirmed          # the operator's statement, written by the operator
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.10 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.11 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # once, before the first start: the gate's version floor (production profile; 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -180,7 +197,7 @@ the gate and finally the base driver, all sharing one isolated network namespace
 `PAIL_HW_TARGET` (`sample-box`), `PAIL_HW_MAX_STEP_S` (`30`, the policy's per-step limit the
 planner will never exceed), `PAIL_HW_PROFILE` (`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`
 (`86400`), `PAIL_HW_TOKEN_FETCH_MODE` (unset: the gate's default lookup mode; `per_command`: one
-lookup per command, see §8). `PAIL_HW_DEPLOYMENT_ID` (unset) turns on the robotops status endpoints: the gate
+lookup per command, see §8). `PAIL_HW_SOFTWARE_DIR` (unset; a folder with `oem_software.yaml`) turns on the agent's observation of the machine's own software, `PAIL_HW_SOFTWARE_FILES` is the folder it observes and `PAIL_HW_SOFTWARE_GID` the group that may read `software/` and declare work there. `PAIL_HW_ACTION_CONFIG` (unset; a folder with `action_observation.yaml`, the same one as `PAIL_HW_SOFTWARE_DIR` when both are set) records what the robot was observed to do during each permit, in one more container; the keystore needs the enclave `/action_observer_1496780342`. `PAIL_HW_DEPLOYMENT_ID` (unset) turns on the robotops status endpoints: the gate
 and bridge answer a local status query on `state/gate_status.sock` / `state/bridge_status.sock`
 (mode 0600) and the agent serves its gRPC self-probe on `state/agent.sock` (mode 0660), all owned
 by uid/gid 10001. The file mode is only the first layer: the agent listener also carries the
@@ -204,11 +221,33 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT lines:
 `down` removes this rig's containers and nothing else; `restart-gate` is what the console's
 `restart robot side` button calls; `restart-agent` is for a changed issuer address.
 
+### Start spacing, restarts and CPU cores
+
+At `up` the script waits `PAIL_HW_START_SPACING_S` seconds (default 13; 0 = no wait) before it starts the bridge and
+again before the gate, so that the programs do not join the ROS 2 network together; `restart-gate` does not wait. The
+gate and the bridge run with `--restart on-failure:5`: when a link they need stays missing they leave with exit status
+75 and docker starts them again (`PAIL_LINK_GUARD`; the install guide, "Start order and links between the programs",
+has the rule and the log lines). To give the gate and the agent cores of their own, pin the containers after `up`:
+
+```text
+docker update --cpuset-cpus 2-3 pailhw-gate pailhw-agent
+docker update --cpuset-cpus 0-1 pailhw-bridge pailhw-planner pailhw-robot pailhw-drive pailhw-safety pailhw-evidence pailhw-base pailhw-observer pailhw-net
+```
+
+On this robot that took the gate's judgments over 10 ms while another program joined from 42 to 6 (five drives each);
+what the programs on the other two cores lose was not measured.
+
+`up` waits for such a repair: a gate or bridge that docker is starting again is not counted as exited, and `up`
+waits up to 480 s for the rig to serve (three tries of 90, 90 and 180 s and the links after them) instead of 120 s.
+It ends at once with `RIG_FAILED: a program gave up waiting for a link it needs (...)` when the gate or the bridge
+says that it gave up. `restart-gate` keeps its 120 s, because the console waits for it. The action observer is started
+at least the spacing after the gate.
+
 ## 5. Operator side
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.10 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.11 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```

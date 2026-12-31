@@ -3,7 +3,8 @@
 This example lets you see the experimental dual signature of PAIL work on your own computer: a permit signed twice,
 with Ed25519 and with ML-DSA-65 (a post-quantum signature scheme), and a gate that checks both signatures.
 
-No robot moves. The inputs are two stand-in programs, and nothing listens to the gate's output.
+No robot moves. There are three stand-in programs: two make the inputs, and one receives the gate's output and throws it
+away. The gate refuses every command while no program receives its output (`ERR_OUTPUT_UNHEARD`).
 
 ## What you need
 

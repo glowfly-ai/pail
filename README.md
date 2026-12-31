@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **Release purpose and limits.** PAIL 0.2.10 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
+> **Release purpose and limits.** PAIL 0.2.11 is released for developer review, research, and integration evaluation. This release does not establish suitability for production operation or certify physical or functional safety. Any production deployment requires its own integration, security, and safety assessment. This statement describes the release's validation scope; it does not change the Apache-2.0 rights granted for PAIL Core.
 
 **An LLM planner hallucinates `forward 30 m`. A node nobody registered starts
 publishing to `/cmd_vel`. With PAIL in front of the base, neither command reaches
@@ -39,13 +39,21 @@ numbers and their limits are in [What has been measured](#what-has-been-measured
 
 Three commands on a laptop with Docker. The issuer, the gate and the motion bridge
 are the real components; only the TurtleBot3 base, its tag reader and its safety
-feed are simulated. No ROS on the host, no account, no hardware. Download the
-evaluation bundle for your architecture from the
-[0.2.10 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.10) and run
-these from its directory:
+feed are simulated. No ROS on the host, no account, no hardware. Download the offline
+evaluation bundle for your architecture and the ROS 2 Humble gate archive of the same
+architecture from the
+[0.2.11 release page](https://github.com/glowfly-ai/pail/releases/tag/0.2.11), put the gate
+archive in the bundle's `images/` directory, and run these from the bundle's directory:
+
+| You want to run | Download |
+|---|---|
+| The Microduck demo (no ROS 2) | the offline evaluation ZIP |
+| The TurtleBot3 demo below | the offline evaluation ZIP and the Humble gate archive |
+| The gate on a robot | the package bundle of the robot's ROS 2 distribution (the "Debian packages on a robot" path below) |
+| A build from source | the Core source ZIP (the "ROS 2 packages from source" path below) |
 
 ```sh
-python3 evaluation.py load                               # the supplied image archives
+python3 evaluation.py load                               # the supplied image archives and the gate archive
 python3 evaluation.py tb3 --state /tmp/pail-tb3-live     # prints CONSOLE=http://127.0.0.1:8765/
 python3 evaluation.py stop-tb3 --state /tmp/pail-tb3-live
 ```
@@ -308,7 +316,8 @@ bundle, and viam-server is not included.
   builds the gate and the motion bridge in your own colcon workspace with `rosdep` and
   `colcon`. Binaries built that way are outside what a release signs and verifies.
 - **Debian packages on a robot (preview):** [INSTALL_APT.md](docs/INSTALL_APT.md) installs the gate, the
-  motion bridge and the robot agent as systemd services from the offline package bundle of a release.
+  motion bridge and the robot agent as systemd services from the offline package bundle of a release. Each bundle
+  holds the packages of one ROS 2 distribution: take the one of the robot's distribution and architecture.
 - **Dual signature (experimental):** [docs/PQC_EXPERIMENTAL.md](docs/PQC_EXPERIMENTAL.md) says what a gate built
   on Ubuntu 26.04 checks when a permit is signed with Ed25519 and with ML-DSA-65, what is missing for production
   use, and how to try it on one computer.

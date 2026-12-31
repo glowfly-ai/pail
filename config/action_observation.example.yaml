@@ -1,0 +1,26 @@
+# What the PAIL action observer measures on this robot (spec/ACTION_RECORD.md). An example for a TurtleBot3 Waffle Pi:
+# change robot_id, the joints and the sizes of the wheels to those of your robot.
+# Place it as /etc/pail-oem/action_observation.yaml, check it with `pail_robot_agent --check-actions`, then restart the
+# robot agent and start the observer. Without this file nothing is recorded.
+version: 1
+robot_id: robot-01
+robot_class: diff_drive_amr
+settle_s: 5
+channels:
+  - id: base
+    kind: base_motion
+    reader: wheel_joints
+    topic: /joint_states
+    type: sensor_msgs/msg/JointState
+    joints: {left: wheel_left_joint, right: wheel_right_joint}
+    wheel_radius_m: 0.033
+    wheel_separation_m: 0.287
+    source: wheel_encoder
+    basis: measured
+    stop: true
+    still: {linear_mps: 0.005, angular_rps: 0.02}
+    dead_band: {distance_m: 0.002, yaw_rad: 0.01}
+    uncertainty: {linear_mps: 0.005, angular_rps: 0.02}
+    max_gap_ms: 500
+delivered:
+  - {id: drive, channels: [base], topic: /drive_cmd_vel, type: geometry_msgs/msg/Twist}

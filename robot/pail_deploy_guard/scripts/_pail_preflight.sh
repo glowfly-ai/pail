@@ -64,6 +64,28 @@ pail_preflight() {
   exit "$PAIL_PREFLIGHT_EXIT_CONFIG"
 }
 
+# Start spacing for deployments without a service manager (containers). With SROS 2 every program that joins makes
+# all the others do a handshake with it; programs that join together overrun each other (TurtleBot3, 2026-12-23: nine
+# at once left handshakes unfinished in 4 of 5 starts, 13 s apart in 0 of 5). The deployment names the seconds this
+# program waits before it starts; under systemd the unit files space the starts and this stays unset.
+# Called as the last thing before exec, after every check: a refused start must not cost the wait first.
+pail_start_delay() {
+  local component="$1" s="${PAIL_START_DELAY_S-}"
+  [ -n "$s" ] || return 0
+  case "$s" in
+    *[!0-9]*)
+      echo "PAIL PREFLIGHT FAIL: PAIL_START_DELAY_S=$s is not a whole number of seconds [component=$component]" >&2
+      exit "$PAIL_PREFLIGHT_EXIT_CONFIG" ;;
+  esac
+  if [ "${#s}" -gt 3 ] || [ "$s" -gt 300 ]; then
+    echo "PAIL PREFLIGHT FAIL: PAIL_START_DELAY_S=$s is more than 300 seconds [component=$component]" >&2
+    exit "$PAIL_PREFLIGHT_EXIT_CONFIG"
+  fi
+  [ "$s" -gt 0 ] || return 0
+  echo "[$component] waiting $s s before the start (PAIL_START_DELAY_S)"
+  sleep "$s"
+}
+
 # S19. Refuse when private key material is readable beyond its owner.
 #
 # **No profile exemption.** `pail_preflight` above drops to a banner under dev, but section 3.7 keeps

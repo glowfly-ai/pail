@@ -45,9 +45,12 @@
 #include "pail_pep_gate/stop_report_worker.hpp"
 #include "rmw/rmw.h"
 #include "pail_deploy_guard/thresholds.hpp"
+// The link guard is used in every build (it needs neither libsodium nor gRPC), so its header is not under the switch.
+#include "pail_deploy_guard/link_guard.hpp"
 #if defined(PAIL_ENABLE_GRPC) && (PAIL_ENABLE_GRPC == 1)
 #include <sodium.h>
 #include "pail_deploy_guard/key_fingerprint.hpp"
+#include "pail_pep_gate/self_measure.hpp"
 #endif
 #include "pail_pep_gate/config_seal_client.hpp"
 #include "pail_pep_gate/env_strict.hpp"
@@ -125,6 +128,7 @@ class PepGateNode final : public rclcpp::Node {
 #ifdef PAIL_PEP_GATE_UNDER_TEST
   friend struct Preview12Probe;
   friend struct G61Probe;  // G61 (0.2.8 row 61): test/g61_node_door.hpp
+  friend struct LinkProbe;  // 0.2.11 link guard and unheard output: test/link_door.hpp
 #endif
 public:
   // P15-H1: a fatal report still unconfirmed at shutdown is abandoned loudly
@@ -274,6 +278,8 @@ public:
     // happens before any subscription exists.
     policy_file_ = declare_parameter<std::string>("policy_file", "/etc/pail/policy.yaml");
     gate_mode_ = load_gate_mode_or_refuse(policy_file_);
+    // to-do row 129: the two link rules of 0.2.11 read the mode. Process-constant, like gate_mode_ itself (D-S7).
+    observe_ = (gate_mode_ == "observe");
     RCLCPP_INFO(get_logger(), "gate_mode=%s (policy=%s)", gate_mode_.c_str(),
                 policy_file_.c_str());
 
@@ -841,22 +847,23 @@ public:
     // SEC-H02: look for a placed bundle four times a second. The look itself is a stat of
     // one file; the file is read only when its identity changed.
     trust_timer_ = create_wall_timer(std::chrono::milliseconds(250), [this]() { on_trust_timer(); }, cb_group_main_);
+    init_link_guard();
     // Readiness is diagnostic only: it neither grants a token nor proves motion.
     io_timer_ = create_wall_timer(std::chrono::seconds(1), [this]() {
       SessionLock lock(*this);
       const auto now_ns = pail_robotops::MonoNS();
-      const auto cmd = cmd_sub_->get_publisher_count();
-      const auto evidence = evidence_sub_->get_publisher_count();
-      const auto safety = safety_sub_->get_publisher_count();
-      const auto safe = safe_pub_->get_subscription_count();
-      const auto permit = permit_pub_->get_subscription_count();
-      const bool serving = cmd && evidence && safety && safe && permit &&
-          evidence_rx_ns_ > 0 && safety_rx_ns_ > 0 &&
-          now_ns >= evidence_rx_ns_ && now_ns - evidence_rx_ns_ <= 2000000000LL &&
-          now_ns >= safety_rx_ns_ && now_ns - safety_rx_ns_ <= 2000000000LL;
+      const IoCounts io = io_counts();
+      const bool serving = io_serving(now_ns, io);
       RCLCPP_INFO(get_logger(),
-          "PAIL_GATE_IO serving=%d cmd_publishers=%zu evidence_publishers=%zu safety_publishers=%zu safe_subscribers=%zu permit_subscribers=%zu evidence_seen=%d safety_seen=%d",
-          serving, cmd, evidence, safety, safe, permit, evidence_rx_ns_ > 0, safety_rx_ns_ > 0);
+          // cmd_subscribers (to-do row 130, last so that readers of the earlier fields are not disturbed): every
+          // subscriber of the command topic, the gate itself included. More than 1 in the enforce chain means that
+          // another program reads the commands; `pail-setup check` reads this field.
+          "PAIL_GATE_IO serving=%d cmd_publishers=%zu evidence_publishers=%zu safety_publishers=%zu safe_subscribers=%zu permit_subscribers=%zu evidence_seen=%d safety_seen=%d cmd_subscribers=%zu",
+          serving, io.cmd, io.evidence, io.safety, io.safe, io.permit, evidence_rx_ns_ > 0, safety_rx_ns_ > 0, count_subscribers("/cmd_vel"));
+      // 0.2.11: a held permit whose output nobody hears is stopped even when no command comes (GT-R2); then the
+      // link guard decides whether the gate leaves to be started again (LG-R1).
+      refuse_unheard_locked(/*from_command=*/false);
+      link_guard_tick((now_ns - link_start_ns_) / 1000000000LL);
     }, cb_group_main_);
     PAIL_LT(pail_pep_gate::LatencyTrace::Instance().Start("gate"));
     RCLCPP_INFO(get_logger(), "PAIL_GATE_READY: construction complete; no motion authorized");
@@ -868,6 +875,21 @@ private:
   rclcpp::TimerBase::SharedPtr trust_timer_;
   bool trust_expiry_logged_{false};
   int64_t evidence_rx_ns_{0}, safety_rx_ns_{0};
+  // The gate's links as the 1 s report counts them, read once per report.
+  struct IoCounts { size_t cmd, evidence, safety, safe, permit; };
+  IoCounts io_counts() const {
+    return {cmd_sub_->get_publisher_count(), evidence_sub_->get_publisher_count(), safety_sub_->get_publisher_count(),
+            safe_pub_->get_subscription_count(), permit_pub_->get_subscription_count()};
+  }
+  // "serving" of the 1 s report: the inputs (a command publisher; evidence and safety that arrived within the last
+  // 2 s) and, in the enforce chain only, a listener of each output (to-do row 129: in observe mode the outputs have
+  // no listener by design). The rule itself is pail_deploy_guard::GateIoServing. The caller holds the session lock.
+  bool io_serving(int64_t now_ns, const IoCounts &io) const {
+    const bool inputs_fresh = evidence_rx_ns_ > 0 && safety_rx_ns_ > 0 &&
+        now_ns >= evidence_rx_ns_ && now_ns - evidence_rx_ns_ <= 2000000000LL &&
+        now_ns >= safety_rx_ns_ && now_ns - safety_rx_ns_ <= 2000000000LL;
+    return pail_deploy_guard::GateIoServing(observe_, io.cmd != 0, io.evidence != 0, io.safety != 0, inputs_fresh, io.safe != 0, io.permit != 0);
+  }
   pail_robotops::Fields status_snapshot()const {
     const auto mono=pail_robotops::MonoNS();
     const auto io=pail_robotops::JSON({
@@ -875,13 +897,17 @@ private:
       {"scope","IO_TOPOLOGY_AND_REQUIRED_INPUTS"},
       {"physical_execution","NOT_OBSERVED"},
       {"cmd",pail_robotops::Endpoints(*this,"/cmd_vel",true,cmd_sub_->get_actual_qos())},
+      // to-do row 130: who else reads the commands. In the enforce chain the gate is the only reader; a second
+      // reader (a base driver wired for observe and left behind) takes the commands around the gate. The readiness
+      // tool compares this list with the declared arrangement.
+      {"cmd_readers",pail_robotops::Endpoints(*this,"/cmd_vel",false,cmd_sub_->get_actual_qos())},
       {"evidence",pail_robotops::Endpoints(*this,evidence_sub_->get_topic_name(),true,evidence_sub_->get_actual_qos())},
       {"safety",pail_robotops::Endpoints(*this,safety_sub_->get_topic_name(),true,safety_sub_->get_actual_qos())},
       {"safe",pail_robotops::Endpoints(*this,"/safe_cmd_vel",false,safe_pub_->get_actual_qos())},
       {"permit",pail_robotops::Endpoints(*this,"/pail/permit",false,permit_pub_->get_actual_qos())},
       {"evidence_age_ms",pail_robotops::Age(evidence_rx_ns_,mono)},
       {"safety_age_ms",pail_robotops::Age(safety_rx_ns_,mono)}});
-    pail_robotops::Fields result = {{"config_generation",status_generation_},{"resolved_settings_json",status_settings_json_},{"config_seal_digest",config_digest_},{"state",last_status_state_},{"reason",last_status_reason_},{"permit_active",session_->permit_active()?"true":"false"},{"step_active",session_->step_active()?"true":"false"},{"decision_seq",std::to_string(status_decision_seq_)},{"last_decision_mono_ns",std::to_string(last_decision_mono_ns_)},{"permit_publish_seq",std::to_string(status_permit_publish_seq_)},{"last_permit_mono_ns",std::to_string(status_last_permit_mono_ns_)},{"skills_seal_match",skills_file_sha256_==session_->loaded_skills_digest()?"true":"false"},{"token_fetch_mode",token_fetch_mode_},{"token_verify_cache",token_verify_cache_?"true":"false"},{"last_fetch_age_ms",fetched_at_mono_ns_==0?std::string("-1"):std::to_string((mono-fetched_at_mono_ns_)/1000000)},{"verify_cache_hits",std::to_string(session_->verify_cache_stats().hits)},{"verify_cache_misses",std::to_string(session_->verify_cache_stats().misses)},{"sync_fetches",std::to_string(sync_fetches_)},{"bg_fetches",std::to_string(bg_fetches_)}};
+    pail_robotops::Fields result = {{"config_generation",status_generation_},{"resolved_settings_json",status_settings_json_},{"config_seal_digest",config_digest_},{"state",last_status_state_},{"reason",last_status_reason_},{"permit_active",session_->permit_active()?"true":"false"},{"step_active",session_->step_active()?"true":"false"},{"decision_seq",std::to_string(status_decision_seq_)},{"last_decision_mono_ns",std::to_string(last_decision_mono_ns_)},{"permit_publish_seq",std::to_string(status_permit_publish_seq_)},{"last_permit_mono_ns",std::to_string(status_last_permit_mono_ns_)},{"skills_seal_match",skills_file_sha256_==session_->loaded_skills_digest()?"true":"false"},{"token_fetch_mode",token_fetch_mode_},{"token_verify_cache",token_verify_cache_?"true":"false"},{"last_fetch_age_ms",fetched_at_mono_ns_==0?std::string("-1"):std::to_string((mono-fetched_at_mono_ns_)/1000000)},{"verify_cache_hits",std::to_string(session_->verify_cache_stats().hits)},{"verify_cache_misses",std::to_string(session_->verify_cache_stats().misses)},{"sync_fetches",std::to_string(sync_fetches_)},{"bg_fetches",std::to_string(bg_fetches_)},{"link_guard_state",link_guard_state()},{"link_guard_attempts",std::to_string(link_guard_.state().attempts)},{"link_guard_missing",link_missing_}};
  result["io_snapshot_json"]=io;result["trust_snapshot_json"]=keyring_.loaded_trust_json;return result;
   }
   std::unique_ptr<pail_robotops::StatusServer> status_server_;
@@ -1234,20 +1260,15 @@ private:
   // AS-2: measure the running binary. Returns the raw 32-byte sha256 of
   // /proc/self/exe, or empty on failure (empty measurement => issuer verdict
   // ERROR => fail-closed in required mode). grpc-only (libsodium linkage).
+  // The file is hashed in pieces (self_measure.hpp): the gate holds no copy of
+  // its own program file, at the start or at any periodic attestation.
   std::string self_measure() {
 #if defined(PAIL_ENABLE_GRPC) && (PAIL_ENABLE_GRPC == 1)
-    std::ifstream f("/proc/self/exe", std::ios::binary);
-    if (!f) {
+    const pail_pep_gate::FileDigest measured = pail_pep_gate::Sha256OfFile("/proc/self/exe");
+    if (measured.status == pail_pep_gate::FileDigestStatus::kCannotOpen) {
       RCLCPP_WARN(get_logger(), "attest: cannot open /proc/self/exe for self-measurement");
-      return {};
     }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    const std::string bin = ss.str();
-    if (bin.empty()) return {};
-    unsigned char out[crypto_hash_sha256_BYTES];
-    crypto_hash_sha256(out, reinterpret_cast<const unsigned char *>(bin.data()), bin.size());
-    return std::string(reinterpret_cast<const char *>(out), sizeof(out));
+    return measured.sha256;
 #else
     return {};
 #endif
@@ -1458,6 +1479,119 @@ private:
   void on_step_timer() {
     SessionLock lock(*this);
     step_timer_locked();
+  }
+
+  // ---- 0.2.11: an output nobody hears (GT-R1, GT-R2) ----
+  // true: nobody subscribes /safe_cmd_vel. A command is then answered BLOCK ERR_OUTPUT_UNHEARD without being judged.
+  // A permit that is held is stopped through the session, as a refusal about the held permit: one stop record with
+  // the held ids. The step's window still ends by the session's rule for every refusal (complete:timeout); the stop
+  // record is written first. The caller holds the session lock. Called for every command and by the 1 s timer.
+  bool refuse_unheard_locked(bool from_command) {
+    // Observe (tap) arrangement: nothing subscribes the output by design (no bridge is installed), and a verdict is
+    // recorded, not enforced. The rule about an unheard output is a rule of the enforce chain (to-do row 129: with
+    // it a shadow gate judged nothing, TurtleBot3 2026-12-25).
+    if (observe_) return false;
+    if (safe_pub_->get_subscription_count() != 0) return false;
+    const bool held = session_->permit_active();
+    if (!held && !from_command) return true;  // the timer has nothing to stop and no command to answer
+    if (held) {
+      const auto in = session_->PrepareInputs(pail_pep_gate::GatePath::Command, nullptr, now_unix_ms());
+      pail_pep_gate::GateDecision d;
+      d.state = "BLOCK";
+      d.reason = "ERR_OUTPUT_UNHEARD";
+      d.detail = "stop:output_unheard";
+      d.report = true;
+      d.stop_permit = true;
+      d.ends_hold = true;
+      apply(d, nullptr, in);
+    } else {
+      publish_gate("BLOCK", "ERR_OUTPUT_UNHEARD", "", "", "no subscriber on /safe_cmd_vel");
+    }
+    const int64_t now_ns = pail_robotops::MonoNS();
+    if (unheard_logged_ns_ == 0 || now_ns - unheard_logged_ns_ >= 1000000000LL) {  // commands come 10 times a second
+      unheard_logged_ns_ = now_ns;
+      ++unheard_log_lines_;
+      RCLCPP_WARN(get_logger(), "gate BLOCK ERR_OUTPUT_UNHEARD — nobody subscribes /safe_cmd_vel (is the bridge running and connected?)%s",
+                  held ? "; the held permit was stopped" : "");
+    }
+    return true;
+  }
+  void on_unheard_timer() {
+    SessionLock lock(*this);
+    refuse_unheard_locked(/*from_command=*/false);
+  }
+
+  // ---- 0.2.11: link guard (LG-R1..R6, R8, R9; pail_deploy_guard/link_guard.hpp holds the rule) ----
+  void init_link_guard() {
+    using namespace pail_deploy_guard;
+    link_start_ns_ = pail_robotops::MonoNS();
+    // read by name, one call each: the settings register (oss/gen_config_registry.py) finds them by these literals
+    auto text = [](const char *v) { return std::string(v ? v : ""); };
+    bool on = true;
+    std::string err;
+    if (!ParseLinkGuardSwitch(text(std::getenv("PAIL_LINK_GUARD")), &on, &err)) throw ConfigRefused(err);
+    // to-do row 129: in the observe (tap) arrangement the bridge is not a link (GateLinkNames); a list that names it
+    // could never be met, so it refuses the start like any other name the gate does not know.
+    const std::string require = text(std::getenv("PAIL_LINK_GUARD_REQUIRE"));
+    if (!ParseLinkGuardRequire(require, GateLinkNames(observe_), &link_require_, &err)) {
+      // the reason is added only when the list names the bridge: any other wrong name is refused with the ordinary words
+      if (observe_ && ("," + require + ",").find(",bridge,") != std::string::npos) {
+        err += "; gate_mode=observe: nothing subscribes the gate's output by design, so the bridge is not a link there";
+      }
+      throw ConfigRefused(err);
+    }
+    if (!human_safety_enabled_) {  // the policy does not ask for the safety feed: its absence is not a missing link
+      link_require_.erase(std::remove(link_require_.begin(), link_require_.end(), "safety"), link_require_.end());
+    }
+    if (!on) {
+      RCLCPP_WARN(get_logger(), "%s", LinkGuardOffLine("PAIL_GATE", "PAIL_LINK_GUARD=off").c_str());
+      return;
+    }
+    link_state_path_ = LinkGuardStatePath("pep_gate", text(std::getenv("PAIL_LINK_GUARD_STATE")), text(std::getenv("RUNTIME_DIRECTORY")));
+    const LinkGuardLoad loaded = LoadLinkGuardState(link_state_path_, ReadBootId());
+    // Stored once now: a count that cannot be stored must be known before the gate could ever leave.
+    const bool writable = loaded.usable && SaveLinkGuardState(link_state_path_, loaded.state);
+    link_guard_ = LinkGuard(true, loaded.state, writable);
+    if (!writable) {
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardOffLine("PAIL_GATE", loaded.usable ? "state file not writable: " + link_state_path_
+                                                                                  : "the boot id is not readable").c_str());
+      return;
+    }
+    std::string needs;
+    for (const auto &n : link_require_) needs += (needs.empty() ? "" : ",") + n;
+    RCLCPP_INFO(get_logger(), "PAIL_GATE_LINK_GUARD on needs=%s attempts=%d wait_s=%d state=%s", needs.c_str(),
+                link_guard_.state().attempts, link_guard_.wait_s(), link_state_path_.c_str());
+  }
+
+  // One run a second (the IO timer). now_s: seconds since the gate started. The caller holds the session lock.
+  void link_guard_tick(int64_t now_s) {
+    using namespace pail_deploy_guard;
+    link_missing_ = LinkGuardMissing(link_require_, {{"bridge", safe_pub_->get_subscription_count() >= 1},
+                                                    {"evidence", evidence_sub_->get_publisher_count() >= 1},
+                                                    {"safety", safety_sub_->get_publisher_count() >= 1}});
+    if (!link_guard_.enabled() || relink_requested_) return;
+    const int before = link_guard_.state().attempts;
+    const LinkAction a = link_guard_.update(now_s, link_missing_.empty(), session_->permit_active());
+    if (link_guard_.dirty() && !SaveLinkGuardState(link_state_path_, link_guard_.state())) {
+      link_guard_.set_unwritable();  // it stays: a count that is not stored could not stop at three
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardOffLine("PAIL_GATE", "state file not writable: " + link_state_path_).c_str());
+      return;
+    }
+    if (a == LinkAction::Restart) {
+      RCLCPP_WARN(get_logger(), "%s", LinkGuardRelinkLine("PAIL_GATE", link_guard_.state().attempts, link_missing_,
+                                                          link_guard_.missing_for(now_s)).c_str());
+      relink_requested_ = true;
+      rclcpp::shutdown();  // main() returns kExitRelink; the service manager starts the gate again
+    } else if (a == LinkAction::GaveUp) {
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardStuckLine("PAIL_GATE", link_missing_).c_str());
+    } else if (before > 0 && link_guard_.state().attempts == 0) {
+      RCLCPP_INFO(get_logger(), "%s", LinkGuardOkLine("PAIL_GATE", before).c_str());
+    }
+  }
+  std::string link_guard_state() const {
+    if (!link_guard_.enabled() || !link_guard_.writable()) return "off";
+    if (link_missing_.empty()) return "ok";
+    return link_guard_.gave_up() ? "gave_up" : "waiting";
   }
 
   // The step timer's body; the caller holds the session lock (on_cmd_vel, on_permit_recheck, on_fetch_tick).
@@ -2239,6 +2373,9 @@ private:
     
     }
 #endif
+    // 0.2.11 (GT-R1): a command that would go to a topic nobody subscribes is not judged — no lookup, no step, no
+    // permit spent. Before this the gate permitted, published to nobody and reported the step complete.
+    if (refuse_unheard_locked(/*from_command=*/true)) return;
     auto in = build_inputs(pail_pep_gate::GatePath::Command, msg.get());
     // GC-TIME-1: ordinary due completion is not a constraint violation. A command that arrives
     // after the step's deadline and before the 50 ms step timer's next turn would otherwise be
@@ -2373,6 +2510,8 @@ private:
 
  public:
   bool fetch_mode_background() const { return background_; }
+  // 0.2.11: the link guard asked for a restart (it has shut the context down); main() returns kExitRelink.
+  bool relink_requested() const { return relink_requested_; }
 
  private:
   // Every callback that touches the session or the node state beside it takes this first (TA-14). Under
@@ -2510,7 +2649,17 @@ private:
   // implementation contract (D-S7): read once at startup, never switched at runtime.
   // "enforce" is the missing-key default; the loader refuses anything else.
   std::string gate_mode_{"enforce"};
+  bool observe_{false};  // gate_mode_ == "observe": the tap arrangement, no listener of the output by design (row 129)
   bool human_safety_enabled_{true};
+  // 0.2.11 link guard: off until init_link_guard() has read the settings and the stored count.
+  pail_deploy_guard::LinkGuard link_guard_{false, pail_deploy_guard::LinkGuardState{}, false};
+  std::vector<std::string> link_require_;
+  std::string link_state_path_, link_missing_;
+  int64_t link_start_ns_{0};
+  bool relink_requested_{false};
+  // 0.2.11 unheard output: one log line a second at most
+  int64_t unheard_logged_ns_{0};
+  uint64_t unheard_log_lines_{0};
   rclcpp::Subscription<pail_msgs::msg::SafetyState>::SharedPtr safety_sub_;
   rclcpp::Publisher<pail_msgs::msg::StopRequest>::SharedPtr stop_req_pub_;
 
@@ -2571,6 +2720,7 @@ int main(int argc, char **argv) {
     throw std::system_error(err, std::generic_category(), "defer startup signals");
   }
   rclcpp::init(argc, argv);
+  bool relink = false;
   // A configuration refusal raised while the node is being built (e.g. the robotops
   // status endpoint, RO_STATUS) must leave through here as exit 78, not through
   // std::exit inside the constructor: that path crashed with a segmentation fault
@@ -2593,12 +2743,15 @@ int main(int argc, char **argv) {
       rclcpp::executors::SingleThreadedExecutor ex;
       run(ex);
     }
+    relink = node->relink_requested();
   } catch (const pail_deploy_guard::ConfigRefused &e) {
     std::fprintf(stderr, "PAIL STARTUP REFUSED: %s [component=pep_gate]\n", e.what());
     rclcpp::shutdown();
     return pail_deploy_guard::kExitConfig;
   }
   rclcpp::shutdown();
-  return 0;
+  // 0.2.11: a link the gate needs stayed missing. Not a success and not a configuration error: the service manager
+  // starts the gate again (systemd Restart=on-failure; RestartPreventExitStatus is 78 only), and it meets the others afresh.
+  return relink ? pail_deploy_guard::kExitRelink : 0;
 }
 #endif  // PAIL_PEP_GATE_UNDER_TEST

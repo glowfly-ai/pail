@@ -32,6 +32,10 @@
 51	CONTEXT_PROVENANCE	system	who delivered a context event (provenance)
 60	ATTESTATION	system	component measurement / build identification
 61	CONFIG_SEALED	system	deployment configuration seal
+62	SOFTWARE_INVENTORY	system	software observed on the machine by the robot agent; it does not say whether a change was authorized
+63	ACTION_OBSERVED	system	motion observed on the robot; it does not say that a permitted task was achieved
+64	ISSUER_INPUTS	system	hashes of the files the issuer trusted at this start; it does not say whether a change was authorized
+65	ROBOT_MODE	system	the mode each robot is registered in, and a robot whose reported mode differs; it does not say whether the difference was authorized
 70	LEASE_GRANTED	legitimate	edge lease granted to a robot
 71	LEASE_RECONCILED	system	lease reconciliation bookkeeping
 72	FLEET_CENSUS	system	fleet census

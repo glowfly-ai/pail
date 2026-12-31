@@ -76,6 +76,36 @@ Changed external contracts in this line (additive, declared in `spec/vectors/con
   `ERR_BUNDLE_PQ_ROOT` (0x90, the ML-DSA-65 root public key could not be read) and
   `ERR_BUNDLE_POLICY_GENERATION` (0x91, the policy generation is missing or invalid). Entries
   are added only; no earlier value changes.
+- Reason registry and gate behaviour: `ERR_OUTPUT_UNHEARD` (0x1B, burst plane) is registered. A gate refuses a
+  drive command with this reason while no program is subscribed to its output `/safe_cmd_vel`: no permit is looked
+  up and no step starts. Before this change the gate judged such a command as usual, and a permit could be spent on
+  an output nobody received. A permit that is being let through when the last subscriber goes away is stopped with
+  a stop record of this reason (detail `stop:output_unheard`). A test that sends commands to a gate alone must add
+  a subscriber of `/safe_cmd_vel` to see a permit. A gate whose policy says `gate_mode: observe` is not under this
+  rule: in that arrangement nothing subscribes its output by design, and it judges and records every command.
+  Entries are added only; no earlier value changes.
+- Gate and bridge, links they need: a gate or bridge that misses a link it needs for 90 s after its start (45 s
+  once its links were complete) leaves with exit status 75 so that the service manager starts it again, at most
+  three times in a row; `PAIL_LINK_GUARD=off` turns this off. With `gate_mode: observe` the bridge is not one of the
+  gate's links. Exit status 78 still means a wrong configuration
+  and no restart. The rules and the settings are in [docs/INSTALL_APT.md](../docs/INSTALL_APT.md).
+- Switching a robot between enforce and observe: the motion bridge reads the policy file before it joins the ROS
+  network, and when the policy says `gate_mode: observe` it prints `PAIL_BRIDGE_STAND_DOWN` and leaves with exit
+  status 0; it is not started again. Before this change a bridge started beside an observe gate and held a chain the
+  gate never fed. `pail-setup install` refuses a policy that says `gate_mode: observe` unless `--accept-observe` is
+  given (SC-15), and refuses an enforce policy when an enclave other than the gate's may subscribe `/cmd_vel` unless
+  `--allow-command-reader` names it (SC-16); a configuration folder that installed before can be refused now.
+  A policy file that two YAML readers could read differently (a second document, a bare carriage return, U+0085,
+  U+2028, U+2029) is refused too (SC-15). `pail-setup status` and `check` print `THIS ROBOT DOES NOT GATE COMMANDS`
+  first on an observe robot, and `check` expects the bridge to have stood down there. The gate's `PAIL_GATE_IO` line
+  ends with a new field, `cmd_subscribers`; `check` fails its line CK-3 on an enforce robot when that number is above
+  one and no reader was allowed at installation, and when the gate's own `gate_mode=` line differs from the installed
+  policy. `/etc/pail/bridge.env` carries `PAIL_POLICY_FILE`, and `/etc/pail/gate.env` a comment line with the names
+  given to `--allow-command-reader`. The gate's status
+  lists the subscribers of the command topic under `cmd_readers`; the declaration of `core_readiness.py` takes
+  `arrangement` (`chain` or `tap`) and `command_readers`, needs `node` in the gate's component, and a declaration
+  written for an earlier release is answered `GATE_NODE_UNDECLARED` until that field is added. The steps are in
+  [docs/INSTALL_APT.md](../docs/INSTALL_APT.md).
 - Signatures a gate checks, by the Ubuntu it is built on (the dual signature is experimental): a gate
   built on Ubuntu 22.04 or 24.04 checks Ed25519 only and refuses a key bundle with two root
   signatures; a gate built on Ubuntu 26.04 checks both signatures when the bundle carries dual-signature

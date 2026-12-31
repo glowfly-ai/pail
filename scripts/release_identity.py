@@ -30,6 +30,7 @@ PACKAGE_DIRECTORIES = (
     ('pail_deploy_guard', 'pail_ws/src/pail_deploy_guard', 'robot/pail_deploy_guard'),
     ('pail_pep_gate', 'pail_ws/src/pail_pep_gate', 'robot/pail_pep_gate'),
     ('pail_motion_bridge', 'pail_ws/src/pail_motion_bridge', 'robot/pail_motion_bridge'),
+    ('pail_action_observer', 'pail_ws/src/pail_action_observer', 'robot/pail_action_observer'),
     ('pail_robot', 'pail_ws/src/pail_robot', 'robot/pail_robot'),
 )
 MANIFEST_VERSION = re.compile(rb'<version>[^<]*</version>')
@@ -74,7 +75,7 @@ def optional_archive_sentences(release):
     the archive holds and who needs it are the role's own sentences (target_platform.OPTIONAL_PURPOSE)."""
     table = _role_table()
     label = {'arm64': 'ARM64', 'amd64': 'amd64'}
-    return ['The Linux %s delivery also has one optional image archive, `%s`: %s. It is a separate download, not inside the offline bundle, '
+    return ['The Linux %s delivery also has an optional image archive, `%s`: %s. It is a separate download, not inside the offline bundle, '
             'and it is verified and loaded like the other image archives. %s\n'
             % (label[row['architecture']], row['name'], table.OPTIONAL_PURPOSE[row['role']]['release'], table.OPTIONAL_PURPOSE[row['role']]['release_need'])
             for row in _optional_rows(table, release)]
@@ -155,10 +156,12 @@ def block(identity, kind):
                     f"- `{names['core']}` — Apache-2.0 Core source, including the complete robot gateway (one source ZIP for both architectures).\n"
                     f"- `{names['issuer']}` — Issuer evaluation image, executable only (Linux ARM64).\n"
                     f"- `{names['evaluation']}` — evaluation bootstrap; the runtime images are the separate TAR downloads of the same release.\n"
-                    f"- `{names['offline']}` — same evaluation with pinned runtime images included.\n\n"
+                    f"- `{names['offline']}` — same evaluation with the pinned Issuer and Microduck images included: the Microduck demo, no ROS 2.\n\n"
+                    "The Microduck image is the separate download `PAIL-Core-Microduck-…-linux-arm64-image.tar` for the bootstrap bundle.\n"
+                    "The TurtleBot3 demo is the offline bundle plus the optional ROS 2 Humble gate archive named below.\n"
                     "The Linux amd64 delivery uses the same names with `linux-amd64` in place of `linux-arm64`:\n"
                     "the evaluation bootstrap `…-linux-amd64.zip`, the offline bundle `…-linux-amd64-offline.zip`,\n"
-                    "the Core runtime images `…-linux-amd64-images.tar` and the Issuer image `…-linux-amd64-image.tar`;\n"
+                    "the Microduck image `PAIL-Core-Microduck-…-linux-amd64-image.tar` and the Issuer image `…-linux-amd64-image.tar`;\n"
                     "its `images.lock.json` says `amd64` and its VALIDATION names its own image identities.\n"
                     + ''.join(optional_archive_sentences(release)) +
                     "Each ZIP and TAR travels with a `.sha256` and a `.manifest.json`. Which set to use is decided by the\n"

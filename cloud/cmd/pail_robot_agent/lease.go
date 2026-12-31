@@ -437,7 +437,17 @@ func (m *tokenMirror) reconcile() {
 			return
 		}
 		if req.GetReceiptContractVersion() == 1 {
-			if ackErr := corecomm.CheckReportACK(req, resp, true); ackErr != nil {
+			ackErr := corecomm.CheckReportACK(req, resp, true)
+			if errors.Is(ackErr, corecomm.ErrTerminalRejected) {
+				// Refused for good (0.2.11, list row 147): the same answer would come at every reconnect, and
+				// the reports behind it would never go. The outbox keeps the refusal as evidence; a window the
+				// issuer took away is dropped by its beacon and by the census above, not here.
+				log.Printf("robot-agent: lease reconcile: issuer refused the completion of token=%s — off the list, the next one goes", req.GetTokenId())
+				m.forwarded(req)
+				replayed = true
+				continue
+			}
+			if ackErr != nil {
 				log.Printf("core-comm lease receipt not confirmed: %v", ackErr)
 				return
 			}

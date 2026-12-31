@@ -3,7 +3,7 @@
 
 package main
 
-// The checks of `install` (SC-1 to SC-14). They read the staged copy only, never the folder the operator gave.
+// The checks of `install` (SC-1 to SC-16; SC-15 and SC-16 are in mode.go). They read the staged copy only, never the folder the operator gave.
 
 import (
 	"bytes"
@@ -59,6 +59,7 @@ type checked struct {
 	bundleRaw    []byte
 	rootPub      ed25519.PublicKey
 	enclaves     []string // other enclaves in the folder, not placed
+	observe      bool     // policy.yaml says gate_mode: observe (SC-15)
 }
 
 func privateKeyPaths(robot string) map[string]bool {
@@ -136,7 +137,7 @@ func (c *checkContext) file(rel string) string {
 
 func (c *checkContext) run() (*checked, *refused) {
 	out := &checked{}
-	steps := []func(*checked) *refused{c.sc4, c.sc1, c.sc2, c.sc3, c.sc5, c.sc6, c.sc7, c.sc8, c.sc9, c.sc10, c.sc11, c.sc12, c.sc13, c.sc14}
+	steps := []func(*checked) *refused{c.sc4, c.sc1, c.sc2, c.sc3, c.sc5, c.sc6, c.sc7, c.sc8, c.sc9, c.sc10, c.sc11, c.sc12, c.sc13, c.sc15, c.sc16, c.sc14}
 	for _, step := range steps {
 		if r := step(out); r != nil {
 			return nil, r

@@ -33,7 +33,14 @@ type Retention struct {
 	BlackboxYears   int
 	AnchorYears     int
 	LowerBoundYears int
+	// DecisionDataYears is how long the decision data the chain points to (for
+	// example the pass-through context store) is kept. Optional, default 1, at least 1, never above
+	// BlackboxYears. Like the others it is a floor; nothing deletes on expiry.
+	DecisionDataYears int
 }
+
+// DecisionDataYearsDefault applies when decision_data_years is not declared.
+const DecisionDataYearsDefault = 1
 
 // RetentionFloorYears is the lowest `lower_bound_years` this loader accepts.
 // Five is the smallest figure the regulatory drafts we track ask for; a policy
@@ -46,7 +53,7 @@ const RetentionFloorYears = 5
 //
 // Each rule is a separate return so that removing one is observed by exactly
 // one test (H-B9): missing leaf · floor · blackbox ≥ floor · anchor ≥ blackbox.
-func validateRetention(blackbox, anchor, lower *int) (Retention, error) {
+func validateRetention(blackbox, anchor, lower, decision *int) (Retention, error) {
 	var missing []string
 	if blackbox == nil {
 		missing = append(missing, "blackbox_years")
@@ -75,7 +82,20 @@ func validateRetention(blackbox, anchor, lower *int) (Retention, error) {
 			"policy: retention.anchor_years=%d is below retention.blackbox_years=%d — the outside copy must outlive the one on the robot",
 			*anchor, *blackbox)
 	}
-	return Retention{Declared: true, BlackboxYears: *blackbox, AnchorYears: *anchor, LowerBoundYears: *lower}, nil
+	dd := DecisionDataYearsDefault
+	if decision != nil {
+		dd = *decision
+	}
+	if dd < 1 {
+		return Retention{}, deploysec.Cfg("S25",
+			"policy: retention.decision_data_years=%d is below 1 — decision data the chain points to must be kept", dd)
+	}
+	if *blackbox < dd {
+		return Retention{}, deploysec.Cfg("S25",
+			"policy: retention.blackbox_years=%d is below retention.decision_data_years=%d — the record must outlive the data it points to",
+			*blackbox, dd)
+	}
+	return Retention{Declared: true, BlackboxYears: *blackbox, AnchorYears: *anchor, LowerBoundYears: *lower, DecisionDataYears: dd}, nil
 }
 
 // retentionAbsent is R-RET1 (S24). Production refuses; any other profile gets a
@@ -98,9 +118,10 @@ func retentionAbsent(profile string, banner io.Writer) (Retention, error) {
 // question is the loader's, and the loader is strict.
 type retentionOnly struct {
 	Retention *struct {
-		BlackboxYears   *int `yaml:"blackbox_years"`
-		AnchorYears     *int `yaml:"anchor_years"`
-		LowerBoundYears *int `yaml:"lower_bound_years"`
+		BlackboxYears     *int `yaml:"blackbox_years"`
+		AnchorYears       *int `yaml:"anchor_years"`
+		LowerBoundYears   *int `yaml:"lower_bound_years"`
+		DecisionDataYears *int `yaml:"decision_data_years"`
 	} `yaml:"retention"`
 }
 
@@ -116,5 +137,5 @@ func RetentionFromPolicyBytes(b []byte) (Retention, error) {
 	if doc.Retention == nil {
 		return Retention{Declared: false}, nil
 	}
-	return validateRetention(doc.Retention.BlackboxYears, doc.Retention.AnchorYears, doc.Retention.LowerBoundYears)
+	return validateRetention(doc.Retention.BlackboxYears, doc.Retention.AnchorYears, doc.Retention.LowerBoundYears, doc.Retention.DecisionDataYears)
 }

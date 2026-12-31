@@ -22,6 +22,7 @@ find_package(pail_msgs REQUIRED)
 find_package(pail_deploy_guard REQUIRED)
 find_package(pail_gate REQUIRED)      # DC-8: wall_clock.hpp (shared judgment clock), target pail_gate::headers
 find_package(pail_pep_gate REQUIRED)  # G61: latency_trace.hpp
+find_package(yaml-cpp REQUIRED)       # to-do row 130: the policy loader (pail_gate::policy) reads policy.yaml
 
 add_executable(motion_bridge_node src/motion_bridge_node.cpp)
 # Lyrical removed ament_target_dependencies. Keep the legacy path when available.
@@ -37,7 +38,8 @@ endfunction()
 pail_link_ros(motion_bridge_node)
 # The wall-clock floor (the same code the gate judges with): main() refuses a rewound clock
 # before the participant exists. No libsodium or protobuf comes with it.
-target_link_libraries(motion_bridge_node pail_gate::headers pail_gate::wall_floor)
+# to-do row 130: the policy loader alone (yaml-cpp only), so main() can stand down when the policy says observe.
+target_link_libraries(motion_bridge_node pail_gate::headers pail_gate::wall_floor pail_gate::policy)
 
 # TB-7 : deadman wiring battery. The test TU #includes
 # motion_bridge_node.cpp with main() compiled out (PAIL_MOTION_BRIDGE_UNDER_TEST).
@@ -62,6 +64,19 @@ if(BUILD_TESTING)
   # Own DDS domain: the pep_gate batteries publish /pail/permit, which this
   # battery's bridge subscribes to — parallel runs must not cross-talk.
   set_tests_properties(deadman PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=44")
+  # 0.2.11: the bridge leaves to be started again when the driver's link stays missing (T-LG-B).
+  add_executable(test_link_guard_bridge test/test_link_guard_bridge.cpp)
+  target_compile_features(test_link_guard_bridge PRIVATE cxx_std_17)
+  pail_link_ros(test_link_guard_bridge)
+  target_link_libraries(test_link_guard_bridge pail_gate::headers)
+  # to-do row 130 (T-MS-B): the battery also starts the built bridge program with a policy file
+  add_dependencies(test_link_guard_bridge motion_bridge_node)
+  target_compile_definitions(test_link_guard_bridge PRIVATE
+    PAIL_BRIDGE_NODE_BINARY="$<TARGET_FILE:motion_bridge_node>"
+    PAIL_MS_POLICY_ENFORCE="${pail_gate_FIXTURES_DIR}/policy_min.yaml"
+    PAIL_MS_POLICY_OBSERVE="${pail_gate_FIXTURES_DIR}/policy_min_observe.yaml")
+  add_test(NAME link_guard_bridge COMMAND test_link_guard_bridge)
+  set_tests_properties(link_guard_bridge PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=58")
 endif()
 
 install(TARGETS motion_bridge_node DESTINATION lib/${PROJECT_NAME})

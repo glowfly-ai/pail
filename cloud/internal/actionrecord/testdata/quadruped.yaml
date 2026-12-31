@@ -1,0 +1,37 @@
+version: 1
+robot_id: robot-03
+robot_class: quadruped
+settle_s: 5
+channels:
+  - id: body
+    kind: base_motion
+    reader: unitree_sport
+    topic: /lf/sportmodestate
+    type: unitree_go/msg/SportModeState
+    source: vendor_state
+    basis: estimated
+    stop: true
+    still: {linear_mps: 0.03, angular_rps: 0.05}
+    dead_band: {distance_m: 0.02, yaw_rad: 0.03}
+    uncertainty: {linear_mps: 0.05, angular_rps: 0.05}
+    max_gap_ms: 500
+  - id: steps
+    kind: gait
+    reader: unitree_sport
+    topic: /lf/sportmodestate
+    type: unitree_go/msg/SportModeState
+    source: vendor_state
+    basis: claimed
+    stop: false
+    max_gap_ms: 500
+  - id: pose
+    kind: posture
+    reader: unitree_sport
+    topic: /lf/sportmodestate
+    type: unitree_go/msg/SportModeState
+    source: imu
+    basis: estimated
+    stop: false
+    fall_deg: 60
+    max_gap_ms: 200
+delivered: []

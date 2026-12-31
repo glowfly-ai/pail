@@ -17,6 +17,7 @@ const PAIL_REASON_DICT = {
   24: { code: "ERR_CONTEXT_VIOLATION", hex: "0x18", plane: "NB", desc: "사이트 컨텍스트 규칙 위반" },
   25: { code: "ERR_WORLD_INDETERMINATE", hex: "0x19", plane: "BURST", desc: "세계 대조 판정 불능" },
   26: { code: "ERR_EVIDENCE_TRUST_CLASS", hex: "0x1a", plane: "BURST", desc: "증거 출처의 신뢰 등급이 정책 미달" },
+  27: { code: "ERR_OUTPUT_UNHEARD", hex: "0x1b", plane: "BURST", desc: "게이트의 출력을 받는 프로그램이 없음 (브리지 미연결)" },
   32: { code: "ERR_CHAIN_BROKEN", hex: "0x20", plane: "BURST", desc: "토큰 체인 연속성 깨짐" },
   33: { code: "ERR_TOKEN_CONSUMED", hex: "0x21", plane: "BURST", desc: "이미 소비된 토큰(단일사용 위반)" },
   34: { code: "ERR_ACTION_MISMATCH", hex: "0x22", plane: "BURST", desc: "실행 동작이 토큰의 동작과 불일치" },

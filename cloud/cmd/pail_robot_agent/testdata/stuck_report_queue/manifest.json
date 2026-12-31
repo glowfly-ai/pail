@@ -1,0 +1,33 @@
+{
+ "dropped": 95,
+ "made_by": "the robot agent of commit f25123a8 (0.2.11 development): its report queue overflowed while the Issuer was away",
+ "pushed": 120,
+ "remaining": [
+  "gate-report-0096",
+  "gate-report-0097",
+  "gate-report-0098",
+  "gate-report-0099",
+  "gate-report-0100",
+  "gate-report-0101",
+  "gate-report-0102",
+  "gate-report-0103",
+  "gate-report-0104",
+  "gate-report-0105",
+  "gate-report-0106",
+  "gate-report-0107",
+  "gate-report-0108",
+  "gate-report-0109",
+  "gate-report-0110",
+  "gate-report-0111",
+  "gate-report-0112",
+  "gate-report-0113",
+  "gate-report-0114",
+  "gate-report-0115",
+  "gate-report-0116",
+  "gate-report-0117",
+  "gate-report-0118",
+  "gate-report-0119",
+  "gate-report-0120"
+ ],
+ "robot_id": "robot-1"
+}

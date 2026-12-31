@@ -79,6 +79,11 @@ struct Preview12Probe {
     {
       // The same stop decided by a command (commands arrive while the plan is cancelled): one stop report
       // through the worker with the held ids; the refusals after it are ordinary synchronous reports.
+      // 0.2.11 (GT-R1): a command is judged only when somebody subscribes the gate's output, so this case has a
+      // listener; without one the stop below would carry ERR_OUTPUT_UNHEARD and no lookup would be made.
+      auto listener=std::make_shared<rclcpp::Node>("wiring_listener");
+      auto safe_sub=listener->create_subscription<geometry_msgs::msg::Twist>("/safe_cmd_vel",rclcpp::QoS(10),[](geometry_msgs::msg::Twist::SharedPtr){});
+      for(int i=0;i<1000 && safe_sub->get_publisher_count()<1;++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
       auto *p=fresh(node,10.0,60000);
       auto msg=std::make_shared<geometry_msgs::msg::Twist>(); msg->linear.x=0.05;
       node.on_cmd_vel(msg);

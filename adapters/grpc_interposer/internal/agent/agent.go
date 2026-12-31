@@ -182,10 +182,11 @@ func (a *Agent) ReportLoop(ctx context.Context) {
 	}
 }
 
-// AttestLoop sends the component's self-measurement (sha256 of its own binary
-// bytes when given) and build_info every `every` — evidence, not a verdict input.
-func (a *Agent) AttestLoop(ctx context.Context, component, buildInfo string, selfBytes []byte, every time.Duration) {
-	sum := sha256.Sum256(selfBytes)
+// AttestLoop sends the component's self-measurement (the sha256 of its own
+// binary, which the caller computed) and build_info every `every` — evidence,
+// not a verdict input.
+func (a *Agent) AttestLoop(ctx context.Context, component, buildInfo string, measurement [sha256.Size]byte, every time.Duration) {
+	sum := measurement
 	t := time.NewTicker(every)
 	defer t.Stop()
 	send := func() {

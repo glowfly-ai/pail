@@ -110,6 +110,10 @@ func queuedReports(dir string) (int, error) {
 }
 
 func showStatus(s *system, w io.Writer) {
+	// to-do row 130: an observe robot says so before anything else
+	if policyObserve(s.at("/etc/pail/policy.yaml")) {
+		fmt.Fprintln(w, observeBanner)
+	}
 	version := readEnvFile(s.at("/usr/share/pail/build_info.env"))["PAIL_BUILD_VERSION"]
 	if version == "" {
 		version = "unknown (no /usr/share/pail/build_info.env)"
@@ -122,6 +126,9 @@ func showStatus(s *system, w io.Writer) {
 		return
 	}
 	fmt.Fprintf(w, "profile: %s\n", gate["PAIL_PROFILE"])
+	if names := allowedReaders(etc); len(names) > 0 {
+		fmt.Fprintf(w, "command readers allowed besides the gate: %s (they receive the commands unfiltered)\n", strings.Join(names, ", "))
+	}
 	if id := gate["PAIL_ROBOT_ID"]; id != "" {
 		fmt.Fprintf(w, "robot: %s\n", id)
 	}

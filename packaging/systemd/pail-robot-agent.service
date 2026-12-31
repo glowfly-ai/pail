@@ -14,6 +14,7 @@ ExecStart=/usr/bin/pail_robot_agent
 EnvironmentFile=-/etc/pail/agent.env
 StateDirectory=pail/agent pail/keyring
 RuntimeDirectory=pail
+ReadWritePaths=-/run/pail-software -/run/pail-action
 User=pail
 Group=pail
 Type=simple

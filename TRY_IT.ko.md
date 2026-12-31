@@ -12,7 +12,10 @@ python3 evaluation.py test-microduck --state /tmp/pail-eval-test-1
 python3 evaluation.py microduck --state /tmp/pail-eval-demo-1
 ```
 
-오프라인 묶음은 이미지 파일을 포함합니다. 시작 묶음만 받았다면 같은 판의 이미지 파일을 별도로
+오프라인 묶음은 Microduck 데모입니다. Issuer 이미지와 Microduck 이미지를 담고, ROS 2가 필요하지 않습니다.
+TurtleBot3 데모에는 같은 판의 ROS 2 Humble 게이트 파일(`PAIL-Core-Gate-Humble-<버전>-linux-<아키텍처>-image.tar`)이
+더 필요합니다. 그 파일을 다른 이미지 파일 옆에 두고 `load`를 다시 실행합니다. 이 파일이 없으면 `tb3`와 `test-tb3`는
+`GATE_IMAGE_NOT_LOADED`와 파일 이름을 출력하고 멈춥니다. 시작 묶음만 받았다면 같은 판의 이미지 파일을 별도로
 받고 `load --images-dir /path/to/archives`로 불러옵니다. 공개 이미지 저장소가 있다고 가정하지
 않으며 온라인 활성화·자료 업로드를 요구하지 않습니다. 실행 상태는 배포물 밖의 새 빈 폴더에
 보존합니다. 아래 저수준 명령은 이미지 준비 뒤 `pail-core/`에서 사용하는 경로입니다.

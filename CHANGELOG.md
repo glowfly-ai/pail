@@ -1,169 +1,155 @@
 # Changes
 
-## 0.2.10
+## 0.2.11
 
-Changes since 0.2.8. No release carried the number 0.2.9: the changes prepared under it are part of this release.
-For a permit signed with Ed25519, the token format, the wire messages to the Issuer and the
-gate's decisions are unchanged. The experimental dual signature adds a format of its own (see below).
+Changes since 0.2.10. The token format and the checks of a permit are unchanged. The gate has one new refusal
+(`ERR_OUTPUT_UNHEARD`, below). The connection to the Issuer gains two report calls (`ReportSoftware`,
+`ReportActions`); neither can change an authorization. Read "Upgrading from 0.2.10" at the end before you upgrade.
 
-### Building the ROS 2 packages from source
+### Reports and plans after a lost connection
 
-- The robot-side packages build in a plain colcon workspace with `rosdep install --from-paths src --ignore-src -y`
-  and `colcon build`. Before this release the gate package reached the decision library and the `.proto` files through
-  relative paths that exist only in the maintainers' checkout, and the public layout stopped at configure time.
-  The guide is `docs/BUILD_FROM_SOURCE.md` (Korean: `docs/BUILD_FROM_SOURCE.ko.md`). Checked in clean
-  `ros:humble-ros-base` and `ros:jazzy-ros-base` containers on an ARM64 host (Jazzy, whose pinned base image is
-  linux/amd64, under emulation). Ubuntu 26.04 with ROS 2 Lyrical: see below.
-- Two new packages carry what the gate used to reach by path: `pail_proto` (`sdk/proto`, the interface
-  definitions) and `pail_gate` (`libpail_gate`, the decision library). `libpail_gate` still builds alone with
-  CMake, without ROS, as before.
-- The gate node links the decision library instead of compiling the library's sources a second time. The decision
-  code is compiled once and the same objects go into the shared library and into the node. The tests are the same
-  tests: the 52 that ran in the gate package now run as 23 in `pail_gate` and 29 in `pail_pep_gate`.
-- Binaries built from source are outside what a release signs and verifies. A release signs and tests its images.
-- The guide shows one start of the built node in the development profile (`PAIL_PROFILE=dev`, a declared plaintext
-  control channel, token mode `notoken`, a policy file, no keys). In that state the gate blocks every drive command
-  with `ERR_NO_TOKEN`. This start exists since 0.2.8 and is not changed; the guide only describes it.
-- Starting the gate is unchanged: without keys and a policy it refuses to start. There is no new option and no
-  default key.
+- A robot whose report queue overflowed during an outage delivers its waiting reports again. In 0.2.10 the robot agent
+  sent its summary of the dropped reports again and again and nothing behind it reached the Issuer. A robot in that
+  state is freed by upgrading the robot agent or the Issuer; one of the two is enough.
+- Reports that arrive while the queue overflows are no longer lost without being counted.
+- Step completions that waited through an outage are sent in the order the steps ended. In 0.2.10 they left in no
+  particular order, and the Issuer refused a step that arrived behind a later one: the plan went on, but its record
+  showed fewer completed steps than the robot had done. A stop is sent ahead of waiting step completions; the
+  completions behind it are then recorded as rejected.
+- Cancelling a plan frees a robot that gets no new plan because the Issuer stopped in the middle of an operation (a
+  power loss, a full disk). In 0.2.10 a cancel did not free the robot in most of the cases we tested. After a full
+  disk, free space and restart the Issuer first. A new plan for such a robot is refused with the name of the plan to
+  cancel. It can be sent again afterwards, under the same id unless it was itself the plan named. Nothing is released
+  without a cancel. The rules are in `spec/CORE_COMM.md`; two exceptions are under Known limits.
+- A plan that an operator cancelled no longer becomes active again by itself. With `revocation_hysteresis` in the
+  policy, the Issuer could grant a plan again after the site had been quiet for a while, also when it had been
+  cancelled in between.
 
-### Robot packages and `pail-setup`
+### Observe mode
 
-- New, and its layout can still change in a later release: the robot-side components as Debian packages for Ubuntu
-  22.04 (Humble) and 24.04 (Jazzy):
-  `pail-robot`, `pail-robot-agent` and the ROS packages `ros-<distro>-pail-*`, with systemd units, the setup command
-  `pail-setup` and an offline repository bundle per architecture. `docs/INSTALL_APT.md` (Korean: `docs/INSTALL_APT.ko.md`) installs them
-  and checks the bundle with the release key on the robot. No online apt repository is provided in this release.
-- The robot agent exits with 78 instead of 1 when its configuration is missing or unreadable (a certificate, a key,
-  the registry or a numeric setting), so that systemd does not restart it. A port in use and other runtime failures
-  still exit with 1. The new setting `PAIL_NORTHBOUND_ADDR` sets the agent's listen address (empty: all interfaces,
-  as before).
-- The gate and the motion bridge start scripts exit with 78 instead of 1 when `ROS_DISTRO` is not set.
-- The start-up check of the gate and of the motion bridge reads the two freshness values of the policy with a small
-  program of the gate package, `policy_freshness`, which reads them as the gate node does. It replaces a Python
-  snippet. The gate package has one more test for it: `pail_pep_gate` now runs 30 tests, and a source build of all
-  packages runs 64.
-- The gate and the motion bridge start scripts pass `--disable-external-lib-logs` to the node. The nodes log to
-  the console (the journal under systemd, the container log under Docker) and no longer write log files under
-  `$HOME/.ros/log`. Under systemd the units allow writes only to the keyring state folder, and the file logger
-  aborted the node when it could not create that folder.
-- `pail-setup dev` writes the same DDS transport setting as a production install:
-  `FASTRTPS_DEFAULT_PROFILES_FILE=/usr/share/pail/fastdds_loopback.xml` (UDP on 127.0.0.1 only, no shared memory)
-  instead of `ROS_LOCALHOST_ONLY=1`. With `ROS_LOCALHOST_ONLY=1` the middleware used shared memory, and nodes of
-  other users (for example a drive driver started as another user) saw the gate but exchanged no messages with it.
-  Other nodes on the robot use the same `ros.env`.
-- The gate checks its wall-clock floor before it creates its ROS participant. When the clock is behind the floor
-  (for example a board without a battery clock that started before time synchronisation), the gate now refuses with
-  exit 78 and `ERR_CLOCK_DRIFT`. Before, with SROS2 on, the middleware rejected the security certificates as not
-  yet valid and the gate aborted and restarted every 5 seconds without a PAIL message.
-- `pail-robot-agent.service` starts after `time-sync.target`, like the gate. Started on an unsynchronised clock, the
-  agent could not reach the Issuer until the clock was set, and the gate's first configuration seal was not recorded.
-- The motion bridge makes the same wall-clock floor check as the gate before it creates its ROS participant, and
-  refuses a clock behind the floor with exit 78 and `ERR_CLOCK_DRIFT`. Before, with SROS2 on, the bridge aborted and
-  restarted every 5 seconds. `pail-setup install` writes `PAIL_KEYRING_STATE` into `bridge.env` with the gate's value.
-  The library installs the check as its own small target, `pail_gate::wall_floor`, without libsodium or protobuf.
+In observe mode (`gate_mode: observe`) the base reads the commands itself, and the gate judges and records them and
+holds nothing back. It is the mode for an evaluation on a robot that keeps driving as it does today.
 
-### Ubuntu 26.04 with ROS 2 Lyrical
+- `docs/INSTALL_APT.md` has two new parts: a proof of concept in observe mode, and how to switch a robot between
+  enforce and observe.
+- `issuer_host.sh robot-config DIR --mode observe` writes the configuration folder for a robot in observe mode.
+  Before, the policy line and the signed permission of the base driver had to be made by hand.
+- One Issuer serves robots of both modes. An operator registers which robots observe (`PAIL_ROBOT_MODES_FILE`,
+  `issuer_host.sh robot-mode`). The Issuer reads the list when it starts, cancels the live plan of a robot whose
+  registered mode changed, and records it when a robot reports the other mode.
+- `pail-setup install` refuses an observe policy unless `--accept-observe` is given. It refuses an enforce policy when
+  the SROS 2 permissions in the folder let a program other than the gate read `/cmd_vel`, unless
+  `--allow-command-reader` names it. On an enforce robot `pail-setup check` fails when a second program subscribes
+  `/cmd_vel` and no reader was named at installation; once one is named, it only prints the number.
+  `pail-setup status` and `check` print `THIS ROBOT DOES NOT GATE COMMANDS` first on a robot in observe mode.
+- The motion bridge stands down (exit 0) when the policy says observe.
 
-- The robot-side packages build from source on Ubuntu 26.04 with ROS 2 Lyrical, with the same commands as on
-  Humble and Jazzy (`docs/BUILD_FROM_SOURCE.md`). Checked in a clean `ros:lyrical-ros-base` container, natively on
-  an ARM64 host: the build, each package alone, the guide as one shell, and the tests.
-- The Linux ARM64 delivery has one optional image archive, `PAIL-Core-Gate-Lyrical-0.2.10-linux-arm64-image.tar`: the gate
-  image built on Ubuntu 26.04 with ROS 2 Lyrical. It is a separate download, verified and loaded like the other
-  image archives. The evaluations of the bundle do not need it. The tests of the decision library, the gate and the
-  bridge run inside it, as they do inside the Humble gate image.
-- That gate image uses the gRPC of Ubuntu 26.04 for the connection to the robot agent.
-- In a production profile that gate starts only with a dual-signature trust bundle and the ML-DSA-65 root key, and
-  this release cannot make a dual-signed permit in a production profile (see the next section). The gate of
-  Ubuntu 26.04 of this release is therefore for the development profile.
-- Not in this release for ROS 2 Lyrical: an image for Linux amd64, Debian packages, a run on a simulator or on a
-  real robot.
+### Starting the robot's programs
 
-### Dual signature (experimental)
+- With SROS 2, programs that join the network at the same moment can leave a security handshake unfinished; the two
+  programs then exchange nothing. The packages now start the bridge, the gate and the action observer 13 s apart.
+  `docs/INSTALL_APT.md` gives the measurements and the settings.
+- A gate or a bridge that misses a program it needs for 90 s (45 s once all were there) leaves with exit status 75 to
+  be started again, at most three times in a row and never while a permit is live. The gate needs the bridge (in
+  enforce mode only), a publisher of `/pail/evidence` and, when the policy asks for it, the safety feed; the bridge
+  needs the base driver. `PAIL_LINK_GUARD_REQUIRE` changes the gate's list and `PAIL_LINK_GUARD=off` turns the
+  restarts off.
+- In enforce mode the gate refuses a drive command with `ERR_OUTPUT_UNHEARD` while no program reads its output, and
+  stops a permit that is live when the last reader leaves. Before, a permit could be spent and a step reported
+  complete although nothing received the commands.
+- The gate, the Microduck adapter and the gRPC interposer hash their own program file in pieces. The gate used to take
+  about 30 MiB for it five minutes after its start and to keep them.
 
-- A permit can be signed twice: with Ed25519, and with ML-DSA-65, a post-quantum signature scheme. A gate built on
-  Ubuntu 26.04 checks both signatures of its trust bundle and of a permit when the bundle carries dual-signature
-  keys, and refuses when either one is wrong.
-- The gates of Ubuntu 22.04 and 24.04 are unchanged: they check Ed25519 only, and they refuse a trust bundle with
-  dual-signature keys.
-- The evaluation Issuer makes a dual signature in the development profile, with keys kept in local files, for a
-  robot whose registry entry says `signature_profile: dual`. A production profile refuses a dual signature made with a local key.
-  This release has no key custody for production (HSM or KMS).
-- `pail-keyring-sign` of the Issuer image makes the ML-DSA-65 keys (`gen-root --pq`) and writes one key list in
-  both forms (`sign --both`).
-- The example `examples/pqc` runs the whole path on one computer, without a robot. The boundary of the feature and
-  its limits are in `docs/PQC_EXPERIMENTAL.md`. Its formats can change in a later release.
+### New and optional on the robot
 
-### Build options that changed
+- The action observer (`pail-action-observer`) records what was observed on a wheeled robot while a permit was live:
+  commands, wheel readings and stops, as one summary per permit (in parts above 60 s), and motion seen without a
+  permit. It only reads, and it is off until it is configured. It is no evidence that a motion was safe. Format and
+  limits: `spec/ACTION_RECORD.md`. It was tried on one TurtleBot3 with raised wheels; it has not been tried on a
+  floor, on arms or on legged robots.
+- The robot agent can record which versions and files of the robot maker's own software are installed, and when they
+  change. It approves nothing. Without a manifest (`config/oem_software.example.yaml`) it observes none of that
+  software; at each start the agent then reports only its own build and that the observation is off. When the manifest
+  names a program that prints a running version, the agent reads only its first line; a line over 4,096 bytes is not
+  used.
 
-- `PAIL_ENABLE_GRPC` of the gate package is ON by default (it was OFF; the delivered images always built with ON).
-  A build with `-DPAIL_ENABLE_GRPC=OFF` still works and is a developer flavour: its token verification refuses
-  every token, as before.
-- The gate package no longer reads the decision library and the `.proto` files from fixed relative paths. It
-  finds `pail_gate` and `pail_proto` by name (`find_package`), so both must be in the workspace or installed.
-- Generated protobuf and gRPC code is written under the build directory, not into the source directory.
-- `pail_gate` builds its tests only with `-DBUILD_TESTING=ON`. The ROS 2 packages build theirs by default.
-- The decision code inside the gate node is now compiled with the library's optimisation level (`-O3`); the node
-  used to compile those sources without optimisation when no build type was given. The sanitizer runs
-  (undefined behaviour, address, thread) and the boundary rows of the speed limit pass on the optimised code. On the
-  maintainers' software rig the median latency a measurement build of the gate adds to a command was not higher
-  than that of the 0.2.8 measurement build (two runs each, default lookup mode), and the 13 TurtleBot3 demo
-  scenes pass with the new gate image. This was not measured on robot hardware.
+### Downloads and images
 
-### Package manifests
+- The images are smaller. On a Linux ARM64 build of 2026-12-18 the four images together went from 1,133 MB to 638 MB
+  (compressed), and the offline evaluation ZIP from 665 MB to 189 MB. The gate images hold no compiler any more and
+  are based on `ros-core` instead of `ros-base`.
+- The offline evaluation ZIP is the Microduck demo: it holds the Issuer and the Microduck images. The ROS 2 Humble
+  gate for the TurtleBot3 demo and the NVIDIA examples is now a file of its own,
+  `PAIL-Core-Gate-Humble-0.2.11-linux-arm64-image.tar` (`linux-amd64` for amd64). Without it `tb3` and `test-tb3` stop
+  with `GATE_IMAGE_NOT_LOADED` and the name of the file. The gate for Ubuntu 26.04 stays the separate file
+  `PAIL-Core-Gate-Lyrical-0.2.11-linux-arm64-image.tar`.
+- `PAIL-Core-Runtime-…-images.tar`, which held the Microduck and the gate image together, is gone. Its place is taken
+  by `PAIL-Core-Microduck-0.2.11-linux-arm64-image.tar` (`linux-amd64` for amd64) and the Humble gate file above.
+- The Debian packages come in one bundle per ROS 2 distribution (Humble, Jazzy) and architecture:
+  `PAIL-apt-<version>-<distro>-linux-<arch>.tar`.
+- Removing the Debian packages also stops `pail.target`. `docs/INSTALL_APT.md` section 5 removes every package and
+  says what stays.
+- The gate image for Ubuntu 26.04 no longer holds `python3-setuptools`, whose bundled copies had two known
+  vulnerabilities with a fix. The gate does not use it.
+- The gate images for Ubuntu 24.04 (`login`, `passwd`) and Ubuntu 26.04 (`passwd`, `login.defs`) hold the fixed builds
+  of these packages (CVE-2026-150246).
 
-- The six `package.xml` files carry the release identifier as their version and `security@glowfly.ai` as the
-  maintainer address (0.2.8 shipped a placeholder address).
-- Every dependency a build file looks for is declared in the manifest of its package, so `rosdep` installs it.
-- Fixed, a gap present since 0.2.8: after a plain `colcon build`, `ros2 run` and `ros2 pkg` did not find
-  `pail_pep_gate`, `pail_motion_bridge` and `pail_msgs` ("Package not found"). Their manifests did not state the
-  build type (`ament_cmake`), so colcon did not give them the environment hooks ROS 2 uses to find a package. The
-  delivered images were not affected: they install all packages into one prefix, which another package's hook
-  already exported. All six manifests now state their build type.
+### Building the gate
 
-### Images
+- `docker/Dockerfile.gate` takes `PAIL_GATE_DUAL=auto|ON|OFF`. With `OFF` you build a gate for Ubuntu 26.04 that
+  checks Ed25519 only and can run in a production profile. The delivered gate for Ubuntu 26.04 stays for the
+  development profile, and the dual signature stays experimental (`docs/PQC_EXPERIMENTAL.md`).
+- The gate image is built in two stages. For Jazzy or Lyrical pass `PAIL_ROS_RUNTIME_BASE` as well as `PAIL_ROS_BASE`;
+  both default to Humble, and `examples/common/ros_distro.py` holds the pairs.
 
-- The gate images hold the same node executables, entry points and `/etc/pail` files as 0.2.8. The CTest run inside
-  the delivered gate image now reports three packages: decision library, gate, bridge.
-- The gate image is built without colcon's `--symlink-install`. With the build types stated (see Package
-  manifests), that option would have turned the install tree, the two node executables included, into links into
-  the build tree. The install tree now holds copies and does not lean on the build tree or the source tree. Against
-  the 0.2.8 image no file became a link; 26 paths of `pail_deploy_guard` that were links are files. The SBOM lists
-  the same components (by name and version); Syft writes one row per place a Python package is found, so the number
-  of rows differs by one. Two builds of the Humble gate image from the same source on one day gave the same
-  image ID.
-- Beside that, the install tree of the gate image (`/opt/pail_ws/install`) lost 39 paths and gained 59 on Humble
-  (39 and 65 on Jazzy). Gone: the `.catkin` marker and the catkin-style hook files `share/<package>/hook/*` of
-  `pail_msgs`, `pail_pep_gate` and `pail_motion_bridge` (30 files; the ament environment files of these packages
-  were there before and still are), and eight Python package record paths that carried the old manifest version
-  `0.1.0` in their directory name (the same records now carry the release version). New: the packages `pail_gate`
-  and `pail_proto` (their hook and package files, the CMake package files, the two .proto files, three small test
-  fixtures, two generated headers, two static archives). A script that names one of the removed hook files, or
-  the `0.1.0` of a record path, has to be updated. Sourcing `setup.bash` of that install tree finds every package
-  as before (the in-image CTest, the node lookup and the start checks pass on both distributions). After sourcing,
-  one environment variable is no longer set: `ROS_PACKAGE_PATH` (a ROS 1 variable that the removed hooks set; ROS 2
-  tools do not read it). `AMENT_PREFIX_PATH`, `CMAKE_PREFIX_PATH`, `COLCON_PREFIX_PATH`, `LD_LIBRARY_PATH`, `PATH`,
-  `PKG_CONFIG_PATH` and `PYTHONPATH` are the same as in 0.2.8.
-- The Microduck and Viam adapter images carry the same `libpail_gate.so` files as before; the static archives the
-  library now installs for C++ adapters are not copied into them.
+### Tools
 
-### Tests
+- `uir_report` counts one report once. The Issuer writes a second record that confirms a report, and the tool counted
+  both, so its counts of decisions were about twice too high. It also names confirmations, repeated reports and
+  reports a robot had to drop. The JSON field `gate_decisions` is now the number of decisions; `gate_decision_records`
+  is the number of records.
+- The telemetry service answers `/v1/telemetry/software?v=2` per robot. Without `v`, or with `v=1`, the form of the
+  answer for one robot is as before; its `robot_agent` row now shows the build the agent reports, and for several
+  robots the answer says that it mixes them. Any other `v` is refused with HTTP 400.
+- The Isaac Sim judge accepts one or two isolated wheel readings after a stop when no command was sent and the robot
+  did not move on; continued motion still fails. For the readings it tolerates, the judge now also limits how far the
+  robot turned, so a run that passed before can become INCONCLUSIVE. The rule is in `examples/nvidia/ISAAC.md`.
+- The `PAIL_GATE_IO` line of the gate ends with a new field, `cmd_subscribers`. `blackbox_verify` prints one more
+  retention value, `decision_data_years`; the policy may set it under `retention:`.
+- `start_demo_rig.sh` (TurtleBot3) names the program that left when a start fails; it named the last program of its
+  list. `up` also refuses a configuration folder that it cannot check.
+- The dual-signature example (`examples/pqc`) starts one more stand-in program, which reads the gate's output and
+  throws it away. Without it the gate of this release refuses every command of the example.
 
-- Three cases of the gate's report-worker tests waited for a count and then read a value that a callback stores
-  just after that count is raised (`stop_worker_resends_same_identity_until_confirmed`,
-  `stop_worker_survives_a_throwing_provider`, `fatal_worker_retries_until_confirmed`). On a slow or emulated machine
-  the read could come first (seen once, under emulation, as `confirmed_after=0` in a stop-worker case). They now
-  wait for the value too. The workers are unchanged.
+### Known limits
 
-### Upgrading from 0.2.8
+- `CancelPlan` names a plan and not a robot. When two robots use the same plan id, a cancel can act on the other
+  robot, and a robot held by an unfinished operation may then stay held. Give every plan an id of its own across all
+  robots.
+- An Issuer up to 0.2.10 could grant a plan again while a report for it was unfinished. A robot that such a record
+  already holds is not freed by a cancel. This is rare, and 0.2.11 makes no new records of this kind.
+- A robot that holds a delegated window keeps it while it is cut off from the Issuer, until the window or the token
+  ends. It learns of a stop when it is connected again.
+- For ROS 2 Lyrical there is no image for Linux amd64 and there are no Debian packages.
 
-- Nothing in a plan, a token, a policy, a compose file or an adapter has to change. The delivered images are used
-  as before.
-- A setup that read the log files of the gate or of the motion bridge under `$HOME/.ros/log`: the nodes log to the
-  console now (the container log under Docker). See "Robot packages and `pail-setup`" above.
-- A script that reads paths inside the gate image's install tree (`/opt/pail_ws/install`) may need an update: see
-  "Images" above for the paths that are gone. Sourcing `setup.bash` of that install tree works as before.
-- A workspace that built the gate package the way the 0.2.8 gate image recipe did: the gate now needs the packages
-  `pail_gate` and `pail_proto` beside it, and it builds its token-service client by default. Start from a clean
-  workspace: remove the old `build/` and `install/` directories and the generated directory `src/grpc/gen` that an
-  earlier build left inside the gate package, then follow `docs/BUILD_FROM_SOURCE.md`.
+### Upgrading from 0.2.10
+
+- Plans, tokens and adapters do not have to change.
+- A test or a rig that sends commands to a gate alone needs a program that reads `/safe_cmd_vel`; without one every
+  command is refused with `ERR_OUTPUT_UNHEARD` in enforce mode.
+- A robot without a publisher of `/pail/evidence` sets `PAIL_LINK_GUARD_REQUIRE=bridge,safety` for the gate (`safety`
+  in observe mode). Otherwise the gate starts again three times and then reminds you once a minute.
+- In a container, give the gate and the bridge a restart policy (`on-failure:5`). A program that leaves with exit
+  status 75 stays down without one.
+- A configuration folder with an observe policy, or with an enforce policy and another reader of `/cmd_vel`, is now
+  refused by `pail-setup install`. The message names the option. Register robots that already observe with the Issuer;
+  it records a warning for those that are not.
+- A declaration for `examples/common/core_readiness.py` needs the new field `node` in the gate's component. Without it
+  the answer is `GATE_NODE_UNDECLARED`.
+- Scripts that download `PAIL-Core-Runtime-…-images.tar` need the two new names. The TurtleBot3 demo, the end-to-end
+  runner, the NVIDIA examples and the image for a real TurtleBot3 need the Humble gate archive. On a robot, take the
+  package bundle of its ROS 2 distribution.
+- Numbers of `uir_report` from earlier releases do not compare with new ones.
+- Going back to a 0.2.10 Issuer is possible. It holds a robot again that was freed in the ways 0.2.10 does not know;
+  upgrade again to free it. Remove `retention.decision_data_years` from the policy first if you set it. Going back to
+  a 0.2.10 robot agent can send reports a second time.

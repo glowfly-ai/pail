@@ -17,10 +17,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -208,15 +210,45 @@ func (v viamRobot) Stop(ctx context.Context, sid string) error {
 // its version: it names the component and claims no version.
 const defaultBuildInfo = "pail-build:v1:pep_gate:grpc-interposer-unversioned:-:-:-"
 
-// selfBytes reads this executable for its self-measurement. It asks the
-// operating system which file is running; the name the process was started
+// measureChunk is how much of the executable is read and hashed at a time.
+const measureChunk = 64 << 10
+
+// selfMeasurement is the SHA-256 of this executable, for attestation. It asks
+// the operating system which file is running; the name the process was started
 // with (os.Args[0]) is not a path when the binary was found on PATH.
-func selfBytes() ([]byte, error) {
+func selfMeasurement() ([sha256.Size]byte, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return nil, err
+		return [sha256.Size]byte{}, err
 	}
-	return os.ReadFile(exe)
+	return fileSHA256(exe)
+}
+
+// fileSHA256 is the SHA-256 of the bytes of a file, read and hashed one piece at
+// a time: the file is never in memory whole.
+func fileSHA256(path string) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	piece := make([]byte, measureChunk)
+	for {
+		n, err := f.Read(piece)
+		if n > 0 {
+			h.Write(piece[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return sum, err
+		}
+	}
+	h.Sum(sum[:0])
+	return sum, nil
 }
 
 // unsupportedMode refuses a gate mode this edition does not implement. Under
@@ -303,7 +335,7 @@ func main() {
 		log.Printf("PAIL PREFLIGHT FAIL: %v", err)
 		os.Exit(exitConfig)
 	}
-	self, selfErr := selfBytes()
+	measurement, selfErr := selfMeasurement()
 	if selfErr != nil {
 		// Attestation is evidence the ledger expects from an enforcing component. A
 		// production interposer that cannot measure itself does not start silently
@@ -376,7 +408,7 @@ func main() {
 	})
 	go ag.ReportLoop(ctx)
 	if selfErr == nil {
-		go ag.AttestLoop(ctx, "pep_gate", *buildInfo, self, *attestEvery)
+		go ag.AttestLoop(ctx, "pep_gate", *buildInfo, measurement, *attestEvery)
 	}
 	// The heartbeat doubles as the safety feed, and the feed says one thing: the
 	// robot link answered (level OK, source VIAM_LINK). A link that does not answer

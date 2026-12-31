@@ -1,12 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Glowfly Identity Systems Co.,Ltd
-# On removal, stops the three services in stop order (gate, bridge, agent). An upgrade keeps them running; the new
-# package's postinst restarts them.
+# On removal, stops pail.target first and then the three services in stop order (gate, bridge, agent), each only
+# while its unit file is still there: when pail-robot was removed first, its two units are gone and are not stopped
+# again. An upgrade keeps them running; the new package's postinst restarts them.
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl stop pail.target || true
     for unit in pail-gate.service pail-bridge.service pail-robot-agent.service; do
-        systemctl stop "$unit" || true
+        if systemctl cat "$unit" >/dev/null 2>&1; then
+            systemctl stop "$unit" || true
+        fi
     done
 fi
 exit 0

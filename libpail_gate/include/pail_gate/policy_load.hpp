@@ -34,4 +34,12 @@ struct SessionPolicy {
 // with `error` naming the first refusal (the node prints the same facts before exit 78).
 bool LoadSessionPolicy(const std::string &path, SessionPolicy *out, std::string *error);
 
+// "Does this robot's policy say observe?" — the question of a program that has no part in the observe (tap)
+// arrangement (the motion bridge: to-do row 130). True only when the file loads as a policy this library's gate
+// session would run (LoadSessionPolicy) and its gate_mode is observe. Everything else is false: an absent file, a file that does not
+// parse, a policy the gate would refuse, a missing key (= enforce), enforce, any other value. So the answer never
+// takes a program out of the enforce chain for something it could not read. `found` (may be null) says what was
+// found, for the caller's log line.
+bool PolicySaysObserve(const std::string &path, std::string *found);
+
 }  // namespace pail_pep_gate

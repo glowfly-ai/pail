@@ -113,3 +113,22 @@ Travel above 0.02 m, an applied command, or readings outside the envelope still 
 above the tolerance is still INCONCLUSIVE. Results of 0.2.6 and earlier were judged by the
 earlier rule, under which every classified window was INCONCLUSIVE; they are kept as recorded.
 Authorization checks are unchanged.
+
+Since 0.2.11 the judge also passes isolated readings outside that envelope, classified
+`isolated_reading_spike`. A sample is outside the envelope when the body moves (more than 5 mm/s or
+0.005 rad/s), a wheel reads more than 0.2 rad/s, or both wheels read more than 0.05 rad/s. The window
+passes when no two outside samples are adjacent, there are at most two of them and at most 2 % of the
+window (none in a window under 50 samples), at least 90 % of wheel readings are at rest, no drive
+command was applied and post-stop travel is at or below `judge.post_stop_coast_pass_m`; above that
+travel it is INCONCLUSIVE. The judge checks the turn as well as the travel: this rule and the
+reading-jitter rule above pass a window only when its heading change, the pose-derived yaw rate summed
+over the window times the sample step, is at most 0.0125 rad (the 1 mm travel limit as an arc at the
+TurtleBot3 half track of 0.08 m); above that the window is INCONCLUSIVE. A window recorded without the
+yaw rate or the simulation time gets no PASS from the isolated rule and is marked `heading_checked:
+false` under the reading-jitter rule. The window records the count, the longest consecutive run and the sequence
+numbers of the outside samples (`out_of_envelope_samples`, `out_of_envelope_longest_run`,
+`out_of_envelope_seq`) and the heading change (`heading_change_rad`). Two or more adjacent outside
+samples, more than two or more than 2 % of them, or an applied command still fail. The case behind the rule: in the 0.2.10 Humble matrix (Isaac Sim 6.0.1),
+`deadline` repeat 2 had 1 of 119 post-stop samples outside the envelope, a single physics step in which
+one wheel read 0.98 rad/s, with 0.20 mm of travel, a heading change of 1.8 mrad and no applied command. That run is kept as a FAIL
+under the 0.2.10 rule; two reruns of the case passed.

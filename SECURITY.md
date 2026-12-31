@@ -307,6 +307,22 @@ what follows from it, and what to do until it is.
    the journal with the head the anchor holds:
    `blackbox_verify -check-chain -dir <journal> -pubkey <issuer public key> -expect-head <anchored head>`.
 
+### 4.6 Post-quantum status
+
+This release uses post-quantum cryptography in two places. Everything else is not post-quantum.
+
+- **Key exchange to the Issuer (works).** The robot agent's TLS connection to the Issuer prefers the hybrid key
+  exchange X25519MLKEM768 (TLS 1.3). In a production profile it accepts no other key exchange on that connection.
+  Its key exchange is therefore designed to resist later decryption by a quantum computer, as long as ML-KEM-768 holds;
+  this covers the key exchange, not the authentication of the connection.
+- **Dual signature (experimental).** A permit and a trust bundle can carry a second signature, ML-DSA-65. The gate
+  built on Ubuntu 26.04 checks both signatures when its trust bundle carries dual-signature keys, and refuses when
+  either is wrong. This is experimental, for the
+  development profile only, and its formats can change ([`docs/PQC_EXPERIMENTAL.md`](docs/PQC_EXPERIMENTAL.md)).
+- **Not post-quantum.** Inside the robot, the gRPC link between gate and robot agent offers P-256 only. DDS and SROS2
+  traffic on the robot is not post-quantum. The gates of Ubuntu 22.04 and 24.04 check Ed25519 only, and a future
+  quantum computer could forge Ed25519 signatures.
+
 ---
 
 ## 5. Known open items

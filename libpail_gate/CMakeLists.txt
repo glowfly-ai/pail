@@ -184,13 +184,22 @@ set_target_properties(pail_gate_wall_floor PROPERTIES POSITION_INDEPENDENT_CODE 
 target_include_directories(pail_gate_wall_floor PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 
+# The policy loader alone, for a program that only asks what the policy says (the motion bridge stands down when the
+# policy says observe: to-do row 130). yaml-cpp only: no libsodium, no protobuf. Every core above compiles the same file.
+add_library(pail_gate_policy STATIC src/policy_load.cpp)
+set_target_properties(pail_gate_policy PROPERTIES EXPORT_NAME policy)
+set_target_properties(pail_gate_policy PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(pail_gate_policy PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+target_link_libraries(pail_gate_policy PUBLIC yaml-cpp)
+
 # Headers only (wall_clock.hpp and the like), for a package that links none of the code.
 add_library(pail_gate_headers INTERFACE)
 set_target_properties(pail_gate_headers PROPERTIES EXPORT_NAME headers)
 target_include_directories(pail_gate_headers INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 
-install(TARGETS pail_gate pail_gate_core pail_gate_core_nopb pail_gate_wall_floor pail_gate_headers ${PAIL_GATE_TSAN_TARGET} EXPORT pail_gateTargets
+install(TARGETS pail_gate pail_gate_core pail_gate_core_nopb pail_gate_wall_floor pail_gate_policy pail_gate_headers ${PAIL_GATE_TSAN_TARGET} EXPORT pail_gateTargets
   LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 install(FILES ${PAIL_GATE_GEN_DIR}/pail.pb.h ${PAIL_GATE_GEN_DIR}/token_service.pb.h DESTINATION include/pail_gate/gen)

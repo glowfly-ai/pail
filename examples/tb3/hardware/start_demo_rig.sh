@@ -25,6 +25,13 @@
 #   PAIL_HW_USB_PORT        /dev/ttyACM0  PAIL_HW_PROFILE  production
 #   PAIL_HW_MAX_STEP_S      30            the issuer policy's step.max_duration_s (the planner never runs longer)
 #   PAIL_HW_KEYRING_MAX_LIFETIME_SEC  86400   maximum remaining signed-bundle validity at load (not bundle age)
+#   PAIL_HW_SOFTWARE_DIR    (unset)       folder that holds oem_software.yaml: turns the agent's software observation on
+#   PAIL_HW_SOFTWARE_FILES  (unset)       folder with the software to observe, mounted read-only at the same path
+#   PAIL_HW_SOFTWARE_GID    (unset)       number of the group that may read software/ in this directory and declare
+#                           work on software/software.sock (state/ stays private to the containers)
+#   PAIL_HW_ACTION_CONFIG   (unset)       folder that holds action_observation.yaml: records what the robot was observed
+#                           to do during each permit (one more container, pailhw-observer). With PAIL_HW_SOFTWARE_DIR it
+#                           is the same folder
 #   PAIL_HW_DEPLOYMENT_ID   (unset)       robotops deployment id: when set, the gate and bridge serve their read-only
 #                           status probe on /state/{gate,bridge}_status.sock and the agent serves its
 #                           self-probe on /state/agent.sock (gate/bridge sockets 0600, agent socket 0660;
@@ -43,7 +50,9 @@ D=${PAIL_HW_DIR:-$(cd "$(dirname "$0")" && pwd)}
 # restart-gate / restart-agent — the console calls them over ssh, without your shell — starts
 # the container exactly as `up` did. Variables set in the environment take precedence.
 if [ "${1:-}" != up ] && [ -f "$D/rig.env" ]; then
+  shell_env=$(export -p | grep -E '^declare -x PAIL_HW_[A-Z_]+=' || true)
   set -a; . "$D/rig.env"; set +a
+  eval "$shell_env"
 fi
 # restart-gate is the console's "restart robot side": the gate container is started again exactly as `up` did and the
 # command ends with GATE_RESTARTED once the gate's IO readiness is observed. There is one restart path (0.2.0-preview.41).
@@ -75,8 +84,13 @@ MODEL=${PAIL_HW_MODEL:-waffle_pi}
 PARAMS=${PAIL_HW_PARAMS_FILE:-/opt/ros/humble/share/turtlebot3_bringup/param/humble/$MODEL.yaml}
 USB=${PAIL_HW_USB_PORT:-/dev/ttyACM0}
 PROFILE=${PAIL_HW_PROFILE:-production}
+# Seconds between the helpers, the bridge and the gate at `up`. Programs that join the robot's ROS 2 network together
+# leave SROS 2 handshakes unfinished (measured on this rig: nine at once 4 of 5 starts, 13 s apart 0 of 5).
+# `restart-gate` and a restart by docker are single starts and do not wait.
+# Checked at `up` only: a mistyped optional setting must not keep the operator from stopping the rig.
+SPACING=${PAIL_HW_START_SPACING_S:-13}
 L=pail.example=tb3-hardware
-NAMES=(pailhw-base pailhw-gate pailhw-bridge pailhw-planner pailhw-robot pailhw-drive pailhw-safety pailhw-evidence pailhw-agent pailhw-net)
+NAMES=(pailhw-base pailhw-gate pailhw-bridge pailhw-planner pailhw-robot pailhw-drive pailhw-safety pailhw-evidence pailhw-observer pailhw-agent pailhw-net)
 
 # one communication contract (0.2.0-preview.40): no selecting setting; the message is the one of spec/CORE_COMM.md.
 # The variable being set at all refuses, an empty value included (0.2.0-preview.41, P40-L2): ${VAR+x} tests presence.
@@ -93,8 +107,69 @@ helper() { # name role enclave
     --entrypoint /bin/bash "$G" -c 'source /opt/ros/humble/setup.bash; source /opt/pail_ws/install/setup.bash; exec python3 -u /demo/demo_hw_io.py' >/dev/null
 }
 
+# What the configuration folder is for: prints enforce, observe or "enclave NAME" (an enclave other than the gate's may
+# subscribe the command topic). Fails when a part it needs cannot be read. Runs here and, when that fails, in the gate image.
+CONFIG_CHECK='P=${1:-/etc/pail}
+[ -r "$P/policy.yaml" ] && [ -d "$P/sros2_keystore/enclaves" ] || exit 1
+for d in "$P/sros2_keystore/enclaves/" "$P"/sros2_keystore/enclaves/*/ "$P"/sros2_keystore/enclaves/*/*/; do
+  [ ! -d "$d" ] || { [ -r "$d" ] && [ -x "$d" ]; } || exit 1   # an enclave that cannot be listed is not "no enclave"
+done
+if grep -Eq "^gate_mode:[[:space:]]*[\"'"'"']?observe" "$P/policy.yaml"; then echo observe; exit 0; fi
+for f in "$P"/sros2_keystore/enclaves/*/permissions.xml "$P"/sros2_keystore/enclaves/*/*/permissions.xml; do
+  [ -e "$f" ] || continue
+  [ -r "$f" ] || exit 1
+  e=${f#"$P"/sros2_keystore/enclaves/}; e=${e%/permissions.xml}
+  [ "$e" != pep_gate ] || continue
+  if awk "/<subscribe>/{s=1} /<\/subscribe>/{s=0} s && /<topic>rt\/cmd_vel<\/topic>/{f=1} END{exit !f}" "$f"; then echo "enclave $e"; exit 0; fi
+done
+echo enforce'
+
+# The agent's optional software observation (config/oem_software.example.yaml). Nothing is added when it is off.
+SOFTWARE=()
+software_args() {
+  SOFTWARE=()
+  local dir=${PAIL_HW_SOFTWARE_DIR:-} files=${PAIL_HW_SOFTWARE_FILES:-}
+  if [ -z "$dir" ]; then
+    [ -z "$files" ] || { echo 'REFUSED: PAIL_HW_SOFTWARE_FILES is set without PAIL_HW_SOFTWARE_DIR'; return 78; }
+    return 0
+  fi
+  case "$dir" in /*) ;; *) echo "REFUSED: PAIL_HW_SOFTWARE_DIR=$dir is not an absolute path"; return 78;; esac
+  [ -f "$dir/oem_software.yaml" ] || { echo "REFUSED: PAIL_HW_SOFTWARE_DIR: no $dir/oem_software.yaml"; return 78; }
+  SOFTWARE=(-v "$dir":/etc/pail-oem:ro -v "$D/software":/run/pail-software
+            -e PAIL_REPORT_QUEUE_DIR=/state/report_queue -e PAIL_SOFTWARE_GROUP="${PAIL_HW_SOFTWARE_GID:-none}")
+  if [ -n "$files" ]; then
+    case "$files" in /*) ;; *) echo "REFUSED: PAIL_HW_SOFTWARE_FILES=$files is not an absolute path"; return 78;; esac
+    [ -d "$files" ] || { echo "REFUSED: PAIL_HW_SOFTWARE_FILES: no folder $files"; return 78; }
+    SOFTWARE+=(-v "$files":"$files":ro)
+  fi
+}
+# The record of the robot's observed actions (config/action_observation.example.yaml). Nothing is added when it is off.
+ACTION=()
+action_args() {
+  ACTION=()
+  local dir=${PAIL_HW_ACTION_CONFIG:-}
+  [ -n "$dir" ] || return 0
+  case "$dir" in /*) ;; *) echo "REFUSED: PAIL_HW_ACTION_CONFIG=$dir is not an absolute path"; return 78;; esac
+  [ -f "$dir/action_observation.yaml" ] || { echo "REFUSED: PAIL_HW_ACTION_CONFIG: no $dir/action_observation.yaml"; return 78; }
+  ACTION=(-v "$D/action":/run/pail-action -e PAIL_ACTION_GROUP=10002)
+  if [ -z "${PAIL_HW_SOFTWARE_DIR:-}" ]; then
+    ACTION+=(-v "$dir":/etc/pail-oem:ro -e PAIL_REPORT_QUEUE_DIR=/state/report_queue)
+  elif [ "$dir" != "$PAIL_HW_SOFTWARE_DIR" ]; then
+    echo 'REFUSED: PAIL_HW_ACTION_CONFIG and PAIL_HW_SOFTWARE_DIR must be the same folder'; return 78
+  fi
+}
+case "${1:-}" in up|restart-agent) software_args || exit $?; action_args || exit $?;; esac
+
+# Reads topics only; the gate and the bridge neither need it nor wait for it.
+observer() {
+  docker run -d --name pailhw-observer --label "$L" --network container:pailhw-net --ipc container:pailhw-net --cap-drop ALL --user 10001:10002 \
+    --cpus 0.25 --memory 128m --log-opt max-size=30m --log-opt max-file=2 --restart unless-stopped \
+    -v "$C/sros2_keystore":/etc/pail/sros2_keystore:ro -v "$D/fastdds_loopback.xml":/etc/fastdds_udp_only.xml:ro -v "$D/action":/run/pail-action \
+    "${ROS[@]}" -e PAIL_PROFILE="$PROFILE" --entrypoint /usr/local/bin/action_observer_entrypoint.sh "$G" >/dev/null
+}
+
 agent() {
-  docker run -d --name pailhw-agent --user 10001:10001 "${COMMON[@]}" -e PAIL_PROFILE="$PROFILE" -e PAIL_NORTHBOUND_PORT=50051 -e PAIL_CLOUD_ADDR="$CLOUD" \
+  docker run -d --name pailhw-agent --user 10001:10001 "${COMMON[@]}" ${SOFTWARE[@]+"${SOFTWARE[@]}"} ${ACTION[@]+"${ACTION[@]}"} -e PAIL_PROFILE="$PROFILE" -e PAIL_NORTHBOUND_PORT=50051 -e PAIL_CLOUD_ADDR="$CLOUD" \
     -e PAIL_BURST_ADDR=127.0.0.1:46000 -e PAIL_ROBOT_ID="$ROBOT" -e PAIL_GRPC_TLS=on \
     -e PAIL_GRPC_CLIENT_CERT="/etc/pail/grpc_certs/$ROBOT/client.crt" -e PAIL_GRPC_CLIENT_KEY="/etc/pail/grpc_certs/$ROBOT/client.key" \
     -e PAIL_GRPC_CERT="/etc/pail/grpc_certs/$ROBOT/server.crt" -e PAIL_GRPC_KEY="/etc/pail/grpc_certs/$ROBOT/server.key" \
@@ -109,10 +184,21 @@ status_env() {
   fi
 }
 
+# The observer joins the robot's ROS 2 network at least the spacing after the gate's start, also when the gate was
+# ready at once (the same rule as bridge -> gate).
+space_after_gate() {
+  local rest=$(( SPACING - (SECONDS - GATE_STARTED) ))
+  if [ "$rest" -gt 0 ]; then sleep "$rest"; fi
+}
+
+# In both waits: a program that docker is starting again has not exited. A gate or bridge that left with exit 75
+# because a link it needs was missing comes back by its restart policy (the link guard, 0.2.11); only a program that
+# is neither running nor being started again has exited.
 wait_ready() {
   local name=$1 marker=$2
   for ((i=0; i<120; i++)); do
-    if [ "$(docker inspect -f '{{.State.Running}}' "$name")" != true ]; then
+    if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)" != true ] &&
+       [ "$(docker inspect -f '{{.State.Restarting}}' "$name" 2>/dev/null || true)" != true ]; then
       preserve_logs failed || echo 'RIG_LOGS_NOT_SAVED'
       echo "RIG_FAILED: $name exited before readiness"; docker logs --tail 20 "$name" 2>&1; return 1
     fi
@@ -123,23 +209,35 @@ wait_ready() {
   echo "RIG_FAILED: $name readiness timeout ($marker)"; return 1
 }
 
+# wait_gate_io [seconds, default 120]. `up` waits 480 s: a gate or bridge that misses a link it needs leaves to be
+# started again after 90 s, at most three times (90, 90 and 180 s), and then needs its links. `restart-gate` keeps
+# 120 s: the console waits 330 s for it. The wait ends at once when the rig serves, when a program exited for good,
+# or when one says that it gave up (..._LINK_STUCK).
 wait_gate_io() {
-  local latest bridge participant
-  for ((i=0; i<120; i++)); do
+  local latest bridge participant gate_log bridge_log stuck limit=${1:-120}
+  for ((i=0; i<limit; i++)); do
     for participant in pailhw-gate pailhw-bridge pailhw-base; do
-      if [ "$(docker inspect -f '{{.State.Running}}' "$participant" 2>/dev/null || true)" != true ]; then
+      if [ "$(docker inspect -f '{{.State.Running}}' "$participant" 2>/dev/null || true)" != true ] &&
+         [ "$(docker inspect -f '{{.State.Restarting}}' "$participant" 2>/dev/null || true)" != true ]; then
         preserve_logs failed || echo 'RIG_LOGS_NOT_SAVED (diagnostics only; the failure below stands on its own)'
         echo "RIG_FAILED: $participant exited before IO readiness"
         return 1
       fi
     done
-    latest=$(docker logs --since 3s pailhw-gate 2>&1 | grep 'PAIL_GATE_IO ' | tail -1 || true)
-    bridge=$(docker logs --since 3s pailhw-bridge 2>&1 | grep 'PAIL_BRIDGE_IO ' | tail -1 || true)
+    gate_log=$(docker logs --since 3s pailhw-gate 2>&1 || true)
+    bridge_log=$(docker logs --since 3s pailhw-bridge 2>&1 || true)
+    latest=$(grep 'PAIL_GATE_IO ' <<<"$gate_log" | tail -1 || true)
+    bridge=$(grep 'PAIL_BRIDGE_IO ' <<<"$bridge_log" | tail -1 || true)
     if [[ "$latest" == *'PAIL_GATE_IO serving=1 '* &&
           "$bridge" =~ safe_publishers=[1-9][0-9]* &&
           "$bridge" =~ permit_publishers=[1-9][0-9]* &&
           "$bridge" =~ drive_subscribers=[1-9][0-9]* ]]; then return 0; fi
-    if [ "$(docker inspect -f '{{.State.Running}}' pailhw-gate)" != true ]; then break; fi
+    stuck=$(grep -o 'PAIL_[A-Z]*_LINK_STUCK missing=[a-z,]* attempts=[0-9]*' <<<"$gate_log"$'\n'"$bridge_log" | tail -1 || true)
+    if [ -n "$stuck" ]; then
+      preserve_logs failed || echo 'RIG_LOGS_NOT_SAVED (diagnostics only; the failure below stands on its own)'
+      echo "RIG_FAILED: a program gave up waiting for a link it needs ($stuck)"
+      return 1
+    fi
     sleep 1
   done
   preserve_logs failed || echo 'RIG_LOGS_NOT_SAVED (diagnostics only; the failure below stands on its own)'
@@ -157,7 +255,7 @@ wait_gate_io() {
 # Previously, copying every container's
 # cumulative log on every restart grew by the robot's uptime (preview.36 evaluation P36-L1: 31 restarts, 53 MB).
 preserve_logs() {
-  local archive since stamp archive_root
+  local archive since stamp archive_root name   # name: the callers have a variable of that name
   archive_root="$D/restart-logs"
   case "${1:-}" in
     '') ;;
@@ -168,7 +266,7 @@ preserve_logs() {
   archive=$(mktemp -d "$archive_root/run.XXXXXXXX") || return 1
   since=$(cat "$D/restart-logs/.last" 2>/dev/null || true)
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  for name in pailhw-gate pailhw-bridge pailhw-planner pailhw-drive pailhw-base pailhw-agent pailhw-safety pailhw-evidence pailhw-robot; do
+  for name in pailhw-gate pailhw-bridge pailhw-planner pailhw-drive pailhw-base pailhw-agent pailhw-safety pailhw-evidence pailhw-robot pailhw-observer; do
     if docker inspect "$name" >/dev/null 2>&1; then
       if [ -n "$since" ]; then
         docker logs --timestamps --since "$since" "$name" >"$archive/$name.log" 2>&1 || return 1
@@ -188,7 +286,7 @@ preserve_logs() {
 
 gate() {
   status_env gate
-  docker run -d --name pailhw-gate "${COMMON[@]}" "${ROS[@]}" -e PAIL_PROFILE="$PROFILE" -e PAIL_ROBOT_CLASS=diff_drive_amr \
+  docker run -d --name pailhw-gate "${COMMON[@]}" "${ROS[@]}" --restart on-failure:5 -e PAIL_PROFILE="$PROFILE" -e PAIL_ROBOT_CLASS=diff_drive_amr \
     -e PAIL_GRPC_TLS=on -e PAIL_GRPC_CERT="/etc/pail/grpc_certs/$ROBOT/client.crt" -e PAIL_GRPC_KEY="/etc/pail/grpc_certs/$ROBOT/client.key" \
     -e PAIL_KEYRING_MODE=bundle -e PAIL_KEYRING_MAX_LIFETIME_SEC="${PAIL_HW_KEYRING_MAX_LIFETIME_SEC:-86400}" \
     -e PAIL_KEYRING_BUNDLE=/etc/pail/keys/keyring_bundle.json -e PAIL_ROOT_PUBKEY_FILE=/etc/pail/keys/root_pub.b64 -e PAIL_KEYRING_STATE=/state/keyring_state.json \
@@ -200,10 +298,31 @@ gate() {
 
 case "${1:-}" in
 up)
+  # This rig runs the enforce chain only. A folder of observe mode (issuer_host.sh robot-config --mode observe) is
+  # refused by name, before anything is started: its bridge would stand down and the rig would end in a readiness
+  # failure that does not say why. The same for a folder in which an enclave other than the gate's may subscribe the
+  # command topic (the permission of observe mode left behind: the base could read the commands unfiltered).
   status_env gate  # validate before creating any runtime resources
+  case "$SPACING" in ''|*[!0-9]*) echo "REFUSED: PAIL_HW_START_SPACING_S=$SPACING (want a whole number of seconds)"; exit 78;; esac
   for n in "${NAMES[@]}"; do
     if docker inspect "$n" >/dev/null 2>&1; then echo "$n already exists; run '$0 down' first (after RIG_DOWN_INCOMPLETE: '$0 down --discard-logs')"; exit 2; fi
   done
+  # The guide gives the folder to uid 10001 with mode 700: this script's user cannot read it then, and the same check
+  # runs as that uid in the gate image. A folder that cannot be checked is refused, not taken for an enforce folder.
+  FOUND=$(bash -c "$CONFIG_CHECK" check "$C" 2>/dev/null) ||
+    FOUND=$(docker run --rm --user 10001:10001 --network none --cap-drop ALL -v "$C":/etc/pail:ro --entrypoint /bin/bash "$G" -c "$CONFIG_CHECK") || FOUND=unreadable
+  case "$FOUND" in
+    enforce) ;;
+    observe)
+      echo "REFUSED: $C/policy.yaml says gate_mode: observe; this rig runs the enforce chain only. Make the folder without --mode observe. An observe folder is installed with pail-setup install --accept-observe (docs/INSTALL_APT.md)"
+      exit 78;;
+    enclave\ *)
+      echo "REFUSED: enclave ${FOUND#enclave } may subscribe /cmd_vel ($C/sros2_keystore/enclaves/${FOUND#enclave }/permissions.xml): in the enforce chain only the gate reads the commands. Make the folder again without --mode observe"
+      exit 78;;
+    *)
+      echo "REFUSED: $C: policy.yaml or a permission of an enclave cannot be read, by this user or as uid 10001 in $G; the rig does not start on a folder it could not check"
+      exit 78;;
+  esac
   case "$(cat "$D/control/hardware_confirmed" 2>/dev/null || true)" in
     raised|clear-floor) ;;
     *) echo "REFUSED: write 'raised' or 'clear-floor' to $D/control/hardware_confirmed after the operator confirmed the placement"; exit 78;;
@@ -216,12 +335,20 @@ up)
     # the gate (uid 10001) keeps its keyring anti-rollback state here; created once, privately
     sudo -n install -d -o 10001 -g 10001 -m 700 "$D/state" || { echo "create $D/state owned by uid 10001 (mode 700) and run again"; exit 2; }
   fi
+  if [ ${#SOFTWARE[@]} -gt 0 ]; then
+    # what the agent tells the manufacturer's programs on this robot: written by uid 10001, read by the group
+    sudo -n install -d -o 10001 -g "${PAIL_HW_SOFTWARE_GID:-10001}" -m 2750 "$D/software" || { echo "create $D/software (owner 10001, mode 2750) and run again"; exit 2; }
+  fi
+  if [ ${#ACTION[@]} -gt 0 ]; then
+    # the socket between the observer (group 10002) and the agent
+    sudo -n install -d -o 10001 -g 10002 -m 2750 "$D/action" || { echo "create $D/action (owner 10001, group 10002, mode 2750) and run again"; exit 2; }
+  fi
   # public demo inputs must be readable by the container user; private keys are never touched
   chmod 755 "$D" "$D/control"; chmod 644 "$D/demo_hw_io.py" "$D/tb3_base_driver.launch.py" "$D/fastdds_loopback.xml" "$D/control/demo.json"
   {
     for v in PAIL_HW_CONFIG PAIL_HW_CLOUD_ADDR PAIL_HW_SERVICES_IMAGE PAIL_HW_GATE_IMAGE PAIL_HW_ROBOT_ID PAIL_HW_TARGET PAIL_HW_MODEL \
              PAIL_HW_PARAMS_FILE PAIL_HW_USB_PORT PAIL_HW_PROFILE PAIL_HW_MAX_STEP_S PAIL_HW_KEYRING_MAX_LIFETIME_SEC PAIL_HW_DEPLOYMENT_ID \
-             PAIL_HW_TOKEN_FETCH_MODE; do
+             PAIL_HW_TOKEN_FETCH_MODE PAIL_HW_SOFTWARE_DIR PAIL_HW_SOFTWARE_FILES PAIL_HW_SOFTWARE_GID PAIL_HW_ACTION_CONFIG; do
       [ -z "${!v:-}" ] || printf '%s=%q\n' "$v" "${!v}"
     done
   } > "$D/rig.env"
@@ -235,10 +362,15 @@ up)
   helper pailhw-safety safety /safety_adapter
   helper pailhw-evidence evidence /perception
   status_env bridge
-  docker run -d --name pailhw-bridge "${COMMON[@]}" "${ROS[@]}" -e PAIL_PROFILE="$PROFILE" -e PAIL_PERMIT_DEADLINE_MS=100 \
+  sleep "$SPACING"
+  # --restart on-failure: a bridge (or gate) that leaves with exit 75 because a link it needs is missing is started again;
+  # five tries bound a start that is refused for its configuration (exit 78), which docker cannot tell apart.
+  docker run -d --name pailhw-bridge "${COMMON[@]}" "${ROS[@]}" --restart on-failure:5 -e PAIL_PROFILE="$PROFILE" -e PAIL_PERMIT_DEADLINE_MS=100 \
     ${STATUS_ENV[@]+"${STATUS_ENV[@]}"} -e PAIL_ROBOT_ID="$ROBOT" \
     --entrypoint /usr/local/bin/motion_bridge_entrypoint.sh "$G" >/dev/null
+  sleep "$SPACING"
   gate
+  GATE_STARTED=$SECONDS
   # Constructor-complete marker, not S33 (which precedes optional status setup).
   # No OpenCR container starts on failure; stop our participants and preserve logs.
   if [ "$(docker inspect -f '{{.State.Running}}' pailhw-agent)" != true ]; then
@@ -256,13 +388,17 @@ up)
     --device "$USB:$USB" -v "$C":/etc/pail:ro -v "$D":/demo:ro "${ROS[@]}" \
     -e FASTRTPS_DEFAULT_PROFILES_FILE=/etc/fastdds_udp_only.xml -v "$D/fastdds_loopback.xml":/etc/fastdds_udp_only.xml:ro \
     --entrypoint /bin/bash "$G" -c "source /opt/ros/humble/setup.bash && source /opt/pail_ws/install/setup.bash && exec ros2 launch /demo/tb3_base_driver.launch.py enable_hardware:=true params_file:=$PARAMS usb_port:=$USB" >/dev/null
-  if ! wait_gate_io; then
+  if ! wait_gate_io 480; then
     for n in "${NAMES[@]}"; do docker stop "$n" >/dev/null 2>&1 || true; done
     exit 1
   fi
+  # after the rig is up: it takes no part in whether the rig can run
+  if [ ${#ACTION[@]} -gt 0 ]; then space_after_gate; observer || echo 'RIG_OBSERVER_NOT_STARTED: the rig runs without the action record'; fi
   echo 'RIG_UP'
   ;;
 restart-agent)
+  if [ ${#SOFTWARE[@]} -gt 0 ] && [ ! -d "$D/software" ]; then echo "no $D/software: software observation was not on at '$0 up'; run '$0 down' and '$0 up'"; exit 2; fi
+  if [ ${#ACTION[@]} -gt 0 ] && [ ! -d "$D/action" ]; then echo "no $D/action: action recording was not on at '$0 up'; run '$0 down' and '$0 up'"; exit 2; fi
   docker rm -f pailhw-agent >/dev/null 2>&1 || true
   agent
   echo "AGENT_RESTARTED $S"

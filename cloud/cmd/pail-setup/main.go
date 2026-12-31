@@ -52,6 +52,10 @@ options:
   --keyring-max-lifetime-sec N     upper limit of a keyring bundle's remaining lifetime (default 86400)
   --keyring-poll-sec N             how often the agent fetches a new bundle; 0 turns it off (default 300)
   --no-start                       install only; do not enable or start the services
+  --accept-observe                 the policy says gate_mode: observe and that is meant: this robot will not gate
+                                   commands (the gate judges and records only)
+  --allow-command-reader NAME[,NAME...]
+                                   enforce policy: enclaves, besides the gate, that may subscribe /cmd_vel (a recorder)
 `
 
 func main() {
@@ -95,6 +99,9 @@ type installOptions struct {
 	domain                                          int
 	maxLifetime, pollSec                            int64
 	noStart                                         bool
+	// to-do row 130: the operator's word for an observe policy, and the named readers of the command topic
+	acceptObserve  bool
+	commandReaders string
 	// hidden test options; only together with root
 	root, afterCopy string
 	beforeExchange  string
@@ -117,6 +124,8 @@ func parseInstall(args []string, stdout, stderr io.Writer) (*installOptions, int
 	fs.Int64Var(&o.maxLifetime, "keyring-max-lifetime-sec", 86400, "")
 	fs.Int64Var(&o.pollSec, "keyring-poll-sec", 300, "")
 	fs.BoolVar(&o.noStart, "no-start", false, "")
+	fs.BoolVar(&o.acceptObserve, "accept-observe", false, "")
+	fs.StringVar(&o.commandReaders, "allow-command-reader", "", "")
 	fs.StringVar(&o.root, "root", "", "")
 	registerShellHooks(fs, o)
 	fs.IntVar(&o.failAt, "fail-at", 0, "")
@@ -167,6 +176,13 @@ func parseInstall(args []string, stdout, stderr io.Writer) (*installOptions, int
 	}
 	if set["agent-port"] && (o.agentPort < 1 || o.agentPort > 65535) {
 		return bad("unknown option value --agent-port %d", o.agentPort)
+	}
+	if set["allow-command-reader"] {
+		for _, name := range strings.Split(o.commandReaders, ",") {
+			if !enclaveName(strings.TrimSpace(name)) {
+				return bad("--allow-command-reader: %q is not an enclave name", name)
+			}
+		}
 	}
 	for _, addr := range strings.Split(o.issuer, ",") {
 		if strings.TrimSpace(addr) == "" || strings.ContainsAny(addr, " \t\n") {

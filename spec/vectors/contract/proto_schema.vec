@@ -19,9 +19,9 @@
 # transcribed by hand from the .proto. The .proto and the generated code did not change; the file has been a
 # public wire file since the RC23 checkpoint but had no rows here, so no check saw a change to it. From this
 # row set on, a change to it needs a change here (the declaration of intent).
-# reserved 행은 현재 0건이다. 없는 것이 아니라 **예약할 것이 없다** — 골든 이력
-# 전수에서 필드 삭제 0건이다(proto_contract_check.py PS-03 실측). 규율은
-# codex_spec/01_INTERFACES.md §0 에 적혀 있고, 삭제가 생기면 그때 여기 행이 는다.
+# Reserved rows: a field that leaves a message keeps its number and name here
+# (proto_contract_check.py PS-03; rule in codex_spec/01_INTERFACES.md 0).
+# 2026-12-21: ReportSoftwareRequest 4 (approvals), withdrawn before any release.
 #
 # 이 파일을 읽는 검사는 둘이고 보는 변이 다르다:
 #   PG-01~05 (proto_golden_test.go)      골든 ↔ **체크인된 생성 디스크립터**
@@ -169,6 +169,24 @@ field	pail.token.v1.SealConfigRequest.degraded	6	string	repeated
 field	pail.token.v1.SealConfigRequest.build_info	7	string	optional
 field	pail.token.v1.SealConfigResponse.status	1	string	optional
 field	pail.token.v1.SealConfigResponse.config_digest	2	bytes	optional
+# 2026-12-20: TokenService.ReportSoftware, the robot agent's
+# software observations as canonical JSON bytes; hand-transcribed.
+field	pail.token.v1.ReportSoftwareRequest.robot_id	1	string	optional
+field	pail.token.v1.ReportSoftwareRequest.boot_id	2	string	optional
+field	pail.token.v1.ReportSoftwareRequest.observations_json	3	bytes	repeated
+reserved	pail.token.v1.ReportSoftwareRequest	range	4	4
+reserved	pail.token.v1.ReportSoftwareRequest	name	approvals
+field	pail.token.v1.ReportSoftwareResponse.status	1	string	optional
+field	pail.token.v1.ReportSoftwareResponse.recorded_through_seq	2	uint64	optional
+field	pail.token.v1.ReportSoftwareResponse.conflicts	3	uint64	repeated
+# 2026-12-22: TokenService.ReportActions, the robot agent's
+# records of what the robot was observed to do (record type 63).
+field	pail.token.v1.ReportActionsRequest.robot_id	1	string	optional
+field	pail.token.v1.ReportActionsRequest.boot_id	2	string	optional
+field	pail.token.v1.ReportActionsRequest.actions_json	3	bytes	repeated
+field	pail.token.v1.ReportActionsResponse.status	1	string	optional
+field	pail.token.v1.ReportActionsResponse.recorded_through_seq	2	uint64	optional
+field	pail.token.v1.ReportActionsResponse.conflicts	3	uint64	repeated
 field	pail.token.v1.GatewayCensusRequest.robot_id	1	string	optional
 field	pail.token.v1.GatewayCensusRequest.chain_id	2	string	optional
 field	pail.token.v1.GatewayCensusRequest.last_consumed_index	3	int32	optional

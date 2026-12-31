@@ -87,6 +87,14 @@ func recordName(t uint32) string {
 		return "ATTESTATION"
 	case blackbox.RecordConfigSealed:
 		return "CONFIG_SEALED"
+	case blackbox.RecordSoftwareInventory:
+		return "SOFTWARE_INVENTORY"
+	case blackbox.RecordActionObserved:
+		return "ACTION_OBSERVED"
+	case blackbox.RecordIssuerInputs:
+		return "ISSUER_INPUTS"
+	case blackbox.RecordRobotMode:
+		return "ROBOT_MODE"
 	case blackbox.RecordLeaseGranted:
 		return "LEASE_GRANTED"
 	case blackbox.RecordLeaseReconciled:

@@ -24,8 +24,11 @@
 #include <thread>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
+
+#include <unistd.h>  // getpid: named here, not left to another header (Ubuntu 26.04 does not bring it along)
 
 #include "pail.pb.h"
 #include "pail_gate_abi.pb.h"
@@ -292,6 +295,51 @@ int main() {
     SessionPolicy pa; std::string ea;
     // PAIL-CASE: two_doors_policy_absent_refused
     ROW("two_doors_policy_absent_refused", !LoadSessionPolicy("/nonexistent/policy.yaml", &pa, &ea) && ea.find("POLICY_ABSENT") == 0, ea.c_str());
+  }
+  // ---- to-do row 130 (T-MS-L): "does the policy say observe?" — the question the motion bridge asks before it
+  // starts. True only for a policy that loads and says observe; everything else is false, so a bridge never stands
+  // down for a policy it could not read (that would open nothing, but it would stop a robot for a typing error).
+  {
+    const auto read = [](const std::string &p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };
+    const auto write = [](const char *name, const std::string &text) {
+      const std::string p = "/tmp/pail-test-two-doors-" + std::to_string(static_cast<long>(getpid())) + "-" + name + ".yaml";
+      std::ofstream(p, std::ios::binary) << text;
+      return p;
+    };
+    const std::string enforce_text = read(policy_path), observe_text = read(policy_observe);
+    std::string without_threshold = observe_text;
+    const auto at = without_threshold.find("  confidence_threshold:");
+    const bool cut = at != std::string::npos;
+    if (cut) without_threshold.erase(at, without_threshold.find('\n', at) - at + 1);
+    std::string d;
+    // every case below is the enforce fixture with its one gate_mode line replaced (a second gate_mode line appended
+    // to the file would never be read: the parser takes the first of two equal keys)
+    const std::string mode_line = "gate_mode: enforce\n";
+    const auto line_at = enforce_text.find("\n" + mode_line);
+    const bool one_line = line_at != std::string::npos && enforce_text.find("gate_mode:", line_at + mode_line.size()) == std::string::npos &&
+                          enforce_text.find("gate_mode:") == line_at + 1;
+    const auto with_mode = [&](const char *name, const std::string &line) {
+      std::string text = enforce_text;
+      if (one_line) text.replace(line_at + 1, mode_line.size(), line);
+      return write(name, text);
+    };
+    // PAIL-CASE: policy_says_observe_only_when_it_loads_and_says_so
+    const bool l1 = PolicySaysObserve(policy_observe, &d);
+    const bool l2 = one_line && !PolicySaysObserve(with_mode("l2", ""), &d);                              // no key = enforce
+    const bool l3 = !PolicySaysObserve(policy_path, &d) && d == "gate_mode=enforce";                      // says enforce
+    const bool l4 = !PolicySaysObserve("/nonexistent/policy.yaml", &d);
+    const bool l5 = !PolicySaysObserve(write("l5", "\x01\x02 not: [yaml\n"), &d);
+    const bool l6 = one_line && !PolicySaysObserve(with_mode("l6", "gate_mode: OBSERVE\n"), &d) && !PolicySaysObserve(with_mode("l6b", "gate_mode: Observe\n"), &d);
+    const bool l7 = one_line && !PolicySaysObserve(with_mode("l7", "gate_mode: maybe\n"), &d) && !PolicySaysObserve(with_mode("l7b", "gate_mode: shadow\n"), &d);
+    const bool l8 = one_line && !PolicySaysObserve(with_mode("l8", "gate_mode:\n"), &d) && !PolicySaysObserve(with_mode("l8b", "gate_mode: [observe]\n"), &d);
+    const bool l9 = cut && !PolicySaysObserve(write("l9", without_threshold), &d);               // says observe, but the gate would refuse it
+    // the replaced line does work: the same replacement with observe is read as observe (plain, quoted, with a comment)
+    const bool l10 = one_line && PolicySaysObserve(with_mode("l10", "gate_mode: observe\n"), &d) && d == "gate_mode=observe" &&
+                     PolicySaysObserve(with_mode("l10b", "gate_mode: \"observe\"\n"), &d) && PolicySaysObserve(with_mode("l10c", "gate_mode: observe   # for the trial week\n"), &d);
+    const bool null_detail = PolicySaysObserve(policy_observe, nullptr) && !PolicySaysObserve(policy_path, nullptr);
+    char cases[120];
+    std::snprintf(cases, sizeof(cases), "L1=%d L2=%d L3=%d L4=%d L5=%d L6=%d L7=%d L8=%d L9=%d L10=%d null=%d", l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, null_detail);
+    ROW("policy_says_observe_only_when_it_loads_and_says_so", l1 && l2 && l3 && l4 && l5 && l6 && l7 && l8 && l9 && l10 && null_detail, cases);
   }
 
   Minter m;

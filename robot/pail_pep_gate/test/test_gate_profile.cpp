@@ -231,13 +231,18 @@ int main() {
         "/pail/gate_state", 50,
         [&states](pail_msgs::msg::GateState::SharedPtr m) { states.push_back(*m); });
     auto cmd_pub = probe->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+    // 0.2.11 (GT-R1): the gate judges a command only when somebody subscribes its output; without this listener the
+    // verdict below would be ERR_OUTPUT_UNHEARD, decided before the provider mode is looked at.
+    auto safe_sub = probe->create_subscription<geometry_msgs::msg::Twist>(
+        "/safe_cmd_vel", rclcpp::QoS(10), [](geometry_msgs::msg::Twist::SharedPtr) {});
 
     rclcpp::executors::SingleThreadedExecutor ex;
     ex.add_node(gate);
     ex.add_node(probe);
 
     const bool discovered = spin_until(ex, 5000, [&]() {
-      return cmd_pub->get_subscription_count() >= 1 && gate_sub->get_publisher_count() >= 1;
+      return cmd_pub->get_subscription_count() >= 1 && gate_sub->get_publisher_count() >= 1 &&
+             safe_sub->get_publisher_count() >= 1;
     });
     ROW("Discovery", discovered, "gate matched probe pubs/subs");
 

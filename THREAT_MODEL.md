@@ -120,7 +120,7 @@ Requests are accepted only at an endpoint that demands mTLS — a connection pre
 - `G-DEL-L07` — Operator (TLS termination; network policy; certificate trust stores)
 - `G-DEL-L09` — Operator (rate limiting; reverse proxy; resource quotas; network isolation)
 
-*Residual* — Tampering is caught by signature verification; reading is not — signatures give no confidentiality. Certificate-verification policy, CA trust stores, and certificate lifetimes are enforced on no leg.
+*Residual* — Tampering is caught by signature verification; reading is not — signatures give no confidentiality. Certificate-verification policy, CA trust stores, and certificate lifetimes are enforced on no leg. Quantum threat: traffic recorded today could be decrypted later by a quantum computer. The robot agent's TLS connection to the Issuer prefers the hybrid post-quantum key exchange X25519MLKEM768, and in a production profile it accepts no other key exchange on that connection. Inside the robot, the gRPC link between gate and robot agent offers P-256 only, and the DDS traffic on the robot is not post-quantum either.
 
 ### T-03 — Downgrades the Vault or Anchor leg to plaintext, or alters the bytes on it.
 
@@ -249,7 +249,7 @@ A keyring bundle signed under a different root is not loaded, known development 
 - `G-DEL-L02` — Operator (key distribution pipeline; revocation-declaration rollout; rotation schedule)
 - `G-DEL-L03` — Operator (PKI design; root-separation policy)
 
-*Residual* — What the gate catches is known dev keys and unsigned trust anchors. A token signed with a legitimate production key stays valid **until the revocation declaration arrives**, and that arrival time is set by the distribution pipeline.
+*Residual* — What the gate catches is known dev keys and unsigned trust anchors. A token signed with a legitimate production key stays valid **until the revocation declaration arrives**, and that arrival time is set by the distribution pipeline. Quantum threat: a future quantum computer could forge Ed25519 signatures. A permit can carry a second signature, ML-DSA-65, and the gate built on Ubuntu 26.04 checks both when its trust bundle carries dual-signature keys. This is experimental and limited to the development profile in this release; the other gates check Ed25519 only and are not post-quantum.
 
 ### T-09 — Moves or clones tags and occludes the sensors' field of view to deceive target identification.
 

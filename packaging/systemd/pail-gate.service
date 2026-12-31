@@ -13,17 +13,26 @@ PartOf=pail.target
 
 [Service]
 ExecStart=/opt/ros/@ROS_DISTRO@/lib/pail_pep_gate/pep_gate_entrypoint.sh
+ExecStartPost=/bin/sleep ${PAIL_START_SPACING_S}
+# The observer is started 13 s after the gate: the gate counts as started only when this wait is over, and units
+# ordered After= it wait for that. The gate itself is not delayed, at boot or when it is started again alone.
+# Why: programs that join the robot's ROS 2 network together leave SROS 2 handshakes unfinished (INSTALL_APT.md).
+Environment=PAIL_START_SPACING_S=13
 Environment=ROS_DISTRO=@ROS_DISTRO@
 EnvironmentFile=-/etc/pail/ros.env
 EnvironmentFile=-/etc/pail/gate.env
 StateDirectory=pail/keyring
+# Where the program keeps how often it left to be started again because a link it needs was missing (exit 75):
+# kept across a restart, so that it stops at three; gone at boot.
+RuntimeDirectory=pail-gate
+RuntimeDirectoryPreserve=restart
 ExecStopPost=/bin/sleep 0.3
 User=pail
 Group=pail
 Type=simple
 Restart=on-failure
 RestartSec=5
-# 78 = the configuration is wrong: do not restart until it is fixed
+# 78 = the configuration is wrong: do not restart until it is fixed. 75 = a link is missing: start again (on-failure)
 RestartPreventExitStatus=78
 NoNewPrivileges=yes
 ProtectSystem=strict

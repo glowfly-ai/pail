@@ -1,0 +1,7 @@
+{"payload":{"chain_id":"chain-0001","journal_v":2,"kind":"CHAIN_CANCELLED","new_mode":"observe","plan_id":"plan-0001","previous_mode":"enforce","robot_id":"robot-1","step_seq":1,"trigger":"MODE_CHANGED","unix_ms":1766700001000},"type":21}
+{"payload":{"kind":"ROBOT_MODES","observe":["robot-1"],"record_v":1,"sha256":"e3a3cff3b2c0fb68fb0ae4206f7bbbdf2bd07ff1def23cc77cb243ad90e48ca5","state":"loaded","unix_ms":1766700002000},"type":65}
+{"payload":{"kind":"ROBOT_MODE_MISMATCH","record_v":1,"registered_mode":"enforce","report_id":"report-0001","reported_mode":"observe","robot_id":"robot-2","severity":"warning","unix_ms":1766700003000},"type":65}
+{"payload":{"kind":"ROBOT_MODE_MATCH","record_v":1,"registered_mode":"enforce","report_id":"report-0002","reported_mode":"enforce","robot_id":"robot-2","unix_ms":1766700004000},"type":65}
+{"payload":{"kind":"ROBOT_MODE_MISMATCH","record_v":1,"registered_mode":"observe","report_id":"report-0003","reported_mode":"enforce","robot_id":"robot-1","severity":"notice","unix_ms":1766700005000},"type":65}
+{"payload":{"kind":"ROBOT_MODE_MISMATCH","record_v":1,"registered_mode":"enforce","report_id":"report-0004","reported_mode":"invalid","robot_id":"robot-3","severity":"warning","unix_ms":1766700006000},"type":65}
+{"payload":{"kind":"ROBOT_MODES","observe":[],"record_v":1,"state":"not_configured","unix_ms":1766700007000},"type":65}

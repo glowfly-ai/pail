@@ -61,6 +61,31 @@ JSON 모양뿐 아니라 외부 의미를 버전 관리한다. 선택 메타데�
   실패), `ERR_BUNDLE_PQ_ROOT`(0x90, ML-DSA-65 루트 공개키를 읽지 못함),
   `ERR_BUNDLE_POLICY_GENERATION`(0x91, 정책 세대가 없거나 틀림). 항목은 더하기만 했고 이전 값은
   바뀌지 않았다.
+- 사유 등록부와 게이트의 동작: `ERR_OUTPUT_UNHEARD`(0x1B, 버스트 평면)를 등재했다. 게이트의 출력 `/safe_cmd_vel`을
+  구독하는 프로그램이 없는 동안 게이트는 구동 명령을 이 사유로 거절한다. 허가를 조회하지 않고 단계도 시작하지 않는다.
+  이전에는 게이트가 그런 명령도 평소대로 판정해서, 아무도 받지 않는 출력에 허가를 쓸 수 있었다. 통과시키던 허가는
+  마지막 구독자가 사라지면 이 사유의 정지 기록(세부 사유 `stop:output_unheard`)과 함께 멈춘다. 게이트만 띄우고 명령을
+  보내는 시험은 `/safe_cmd_vel` 구독자를 더해야 허가를 볼 수 있다. 정책이 `gate_mode: observe`인 게이트는 이 규칙을
+  따르지 않는다. 그 배치에는 게이트의 출력을 구독하는 프로그램이 설계상 없고, 게이트는 명령을 하나하나 판정하고
+  기록한다. 항목은 더하기만 했고 이전 값은 바뀌지 않았다.
+- 게이트와 브리지에 필요한 연결: 게이트나 브리지는 필요한 연결이 시작 뒤 90초(연결이 한 번 다 맺어진 뒤에는 45초)
+  동안 없으면 종료 상태 75로 끝나고, 서비스 관리자가 다시 켠다. 연달아 최대 세 번이다. `PAIL_LINK_GUARD=off`로 끌 수
+  있다. `gate_mode: observe`에서는 브리지가 게이트의 연결에 들지 않는다. 종료 상태 78은 전과 같이 설정이 틀렸다는 뜻이고 다시 켜지지 않는다. 규칙과 설정은
+  [docs/INSTALL_APT.ko.md](../docs/INSTALL_APT.ko.md)에 있다.
+- 강제와 관측 사이의 전환: 모션 브리지는 ROS 통신에 들어가기 전에 정책 파일을 읽는다. 정책이 `gate_mode: observe`이면
+  `PAIL_BRIDGE_STAND_DOWN` 한 줄을 남기고 종료 상태 0으로 끝나며, 다시 켜지지 않는다. 이전에는 브리지가 관측 게이트
+  옆에서도 켜져, 게이트가 채워 주지 않는 사슬을 붙들고 있었다. `pail-setup install`은 정책이 `gate_mode: observe`인데
+  `--accept-observe`가 없으면 거부한다(SC-15). 강제 정책인데 게이트가 아닌 enclave가 `/cmd_vel`을 구독할 수 있으면,
+  `--allow-command-reader`로 그 이름을 적지 않는 한 거부한다(SC-16). 전에는 설치되던 설정 폴더가 이제 거부될 수 있다.
+  YAML 판독기 둘이 다르게 읽을 수 있는 정책 파일(둘째 문서, 줄바꿈 없는 캐리지 리턴, U+0085, U+2028, U+2029)도
+  거부한다(SC-15). `pail-setup status`와 `check`는 관측 로봇에서 `THIS ROBOT DOES NOT GATE COMMANDS`를 첫 줄에 내고,
+  `check`는 거기서 브리지가 물러났기를 기대한다. 게이트의 `PAIL_GATE_IO` 줄 끝에 새 항목 `cmd_subscribers`가 붙는다.
+  강제 로봇에서 이 수가 하나보다 많은데 설치 때 허용한 구독자가 없으면, 그리고 게이트 자신의 `gate_mode=` 줄이 설치된
+  정책과 다르면 `check`의 CK-3 줄이 실패한다. `/etc/pail/bridge.env`에 `PAIL_POLICY_FILE`이 들어가고,
+  `/etc/pail/gate.env`에는 `--allow-command-reader`로 준 이름을 적은 주석 한 줄이 들어간다. 게이트의 상태 보고는 명령
+  토픽의 구독자를 `cmd_readers`에 싣는다. `core_readiness.py`의 선언은 `arrangement`(`chain` 또는 `tap`)와
+  `command_readers`를 받고, 게이트 항목에 `node`가 있어야 한다. 이전 릴리스용으로 쓴 선언은 그 필드를 더할 때까지
+  `GATE_NODE_UNDECLARED`로 답한다. 절차는 [docs/INSTALL_APT.ko.md](../docs/INSTALL_APT.ko.md)에 있다.
 - 게이트가 확인하는 서명(빌드한 Ubuntu 기준, 이중 서명은 실험 기능): Ubuntu 22.04나 24.04에서 빌드한
   게이트는 Ed25519만 확인하고, 루트 서명이 두 개인 키 묶음을 거부한다. Ubuntu 26.04에서 빌드한 게이트는
   묶음에 이중 서명 키가 있으면 두 서명을 모두 확인하고, 개발 프로필에서는 Ed25519 키 묶음도 받으며, 운영 프로필에서는

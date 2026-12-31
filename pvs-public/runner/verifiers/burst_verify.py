@@ -56,6 +56,8 @@ REASON_NAMES = {
     # 그 비대칭은 이 커밋이 만든 것이 아니라 동결된 격차 22종(U-D4)의
     # 일부이고, 여기서 조용히 메우면 격차의 동결이 사람 모르게 풀린다.
     0x1A: "ERR_EVIDENCE_TRUST_CLASS",
+    # 0.2.11: without this entry the reader writes UNMAPPED for a stop whose cause is that nobody heard the gate.
+    0x1B: "ERR_OUTPUT_UNHEARD",
     0x20: "ERR_CHAIN_BROKEN",
     # `C-B16`: 미러에 없으면 판독기가 이것을 `UNMAPPED` 로 적는다 — 그러면
     # 게이트가 애써 갈라 놓은 「폐기」와 「모르는 키」가 **증거 평면에서 다시

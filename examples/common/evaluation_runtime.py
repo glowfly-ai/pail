@@ -229,6 +229,19 @@ def optional_images(root):
             for row in platform.image_archives(data['release_id'], data['architecture']) if row['optional'] for role in row['roles']]
 
 
+def role_image(root, role):
+    """The image ID of one loaded role. An optional role that is not loaded is refused with the archive to fetch
+    (0.2.11: the Humble gate image, which the E2E and the TurtleBot3 demo read, is an optional archive)."""
+    images = runtime_images(root)
+    if role in images:
+        return images[role]
+    data = json.loads((Path(root).resolve().parent / 'images.lock.json').read_text())
+    name = next((row['name'] for row in _platform().image_archives(data['release_id'], data['architecture']) if role in row['roles']), None)
+    raise EvaluationRequired('%s: the image of role %s is not loaded; fetch %s and run load again'
+                             % ('GATE_IMAGE_NOT_LOADED' if role in _platform().GATE_ROLES.values() else 'IMAGE_NOT_LOADED', role,
+                                name or 'its archive'))
+
+
 def runtime_images(root):
     """The evaluation bundle places images.lock.json beside pail-core, not in its source.
 
@@ -345,12 +358,23 @@ def platform_note(root, daemon_arch=None):
     return 'native' if bundle == daemon else 'emulated bundle=%s docker=%s' % (bundle, daemon)
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """The command a guide step and the E2E runner run. A role whose image is not loaded is a refusal on stderr with
+    exit code 2 (the launcher's code for a refusal), not a traceback."""
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--root', required=True, type=Path)
     what = ap.add_mutually_exclusive_group(required=True)
-    what.add_argument('--role', choices=_platform().BASE_ROLES + _platform().OPTIONAL_ROLES)
+    what.add_argument('--role', choices=_platform().BASE_ROLES + tuple(r for r in _platform().OPTIONAL_ROLES if r not in _platform().BASE_ROLES))
     what.add_argument('--platform', action='store_true', help='print native, or emulated bundle=<arch> docker=<arch>')
-    args = ap.parse_args()
-    print(platform_note(args.root) if args.platform else runtime_images(args.root)[args.role])
+    args = ap.parse_args(argv)
+    try:
+        print(platform_note(args.root) if args.platform else role_image(args.root, args.role))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

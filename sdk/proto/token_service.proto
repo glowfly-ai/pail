@@ -30,6 +30,45 @@ service TokenService {
   // into GetActiveToken (D-13) — and unlike Attest it is sent in every provider
   // mode, because the run that verifies nothing is the one worth recording.
   rpc SealConfig(SealConfigRequest) returns (SealConfigResponse);
+  // The robot agent's optional software_inventory module reports what it
+  // measured of the machine manufacturer's software. Evidence only: it never
+  // changes authorization, attestation or the epoch.
+  rpc ReportSoftware(ReportSoftwareRequest) returns (ReportSoftwareResponse);
+  // The robot agent hands over what the action observer saw the robot do while
+  // a permit was live (oss/spec/ACTION_RECORD.md). Evidence only: it never
+  // changes authorization, attestation or the epoch.
+  rpc ReportActions(ReportActionsRequest) returns (ReportActionsResponse);
+}
+
+// ReportActionsRequest carries records as JSON bytes, like ReportSoftware.
+// robot_id is bound to the mTLS identity.
+message ReportActionsRequest {
+  string robot_id = 1;
+  string boot_id = 2;               // 128-bit random hex, new for every agent start
+  repeated bytes actions_json = 3;  // {v, robot_id, boot_id, seq, action}, in seq order, at most 64
+}
+
+message ReportActionsResponse {
+  string status = 1;                 // OK | PARTIAL | REFUSED | ERROR
+  uint64 recorded_through_seq = 2;   // last seq of this boot_id that is on the chain
+  repeated uint64 conflicts = 3;     // seqs that arrived with other content than the recorded one
+}
+
+// ReportSoftwareRequest carries observations as canonical JSON bytes so the
+// observation format can evolve without new wire fields. robot_id is bound to
+// the mTLS identity.
+message ReportSoftwareRequest {
+  string robot_id = 1;
+  string boot_id = 2;                    // 128-bit random hex, new for every agent start
+  repeated bytes observations_json = 3;  // in seq order, at most 64
+  reserved 4;                            // withdrawn before any release
+  reserved "approvals";
+}
+
+message ReportSoftwareResponse {
+  string status = 1;                 // OK | PARTIAL | REFUSED | ERROR
+  uint64 recorded_through_seq = 2;   // last seq of this boot_id that is on the chain
+  repeated uint64 conflicts = 3;     // seqs that arrived with other content than the recorded one
 }
 
 // SealConfigRequest carries the canonical text, not the digest the gate

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# The action observer: records what the robot was observed to do while a permit was live. It reads topics only. The gate,
+# the bridge and the agent neither need it nor wait for it.
+# Not enabled by the package. @ROS_DISTRO@ is filled in when the package is built.
+
+[Unit]
+Description=PAIL action observer
+Documentation=file:/usr/share/doc/pail-action-observer/ACTION_RECORD.md
+# after the gate has counted as started (13 s after its start): ordering only, the observer runs without a gate unit too
+After=pail-robot-agent.service pail-gate.service
+# off until the robot maker places the configuration
+ConditionPathExists=/etc/pail-oem/action_observation.yaml
+
+[Service]
+ExecStart=/opt/ros/@ROS_DISTRO@/lib/pail_action_observer/action_observer_entrypoint.sh
+Environment=ROS_DISTRO=@ROS_DISTRO@
+EnvironmentFile=-/usr/share/pail/build_info.env
+EnvironmentFile=-/etc/pail-observe/observer.env
+User=pail-observe
+Group=pail-observe
+Type=simple
+Restart=on-failure
+RestartSec=5
+# 78 = the configuration is wrong: do not restart until it is fixed
+RestartPreventExitStatus=78
+# behind the gate and the bridge
+Nice=10
+MemoryMax=128M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# the keys of the agent and the gate are none of its business
+InaccessiblePaths=-/etc/pail
+ReadOnlyPaths=-/etc/pail-observe
+
+[Install]
+WantedBy=multi-user.target

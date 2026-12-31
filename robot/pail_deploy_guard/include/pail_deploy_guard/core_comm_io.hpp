@@ -3,6 +3,7 @@
 #ifndef PAIL_CORE_COMM_IO_HPP
 #define PAIL_CORE_COMM_IO_HPP
 #include "pail_deploy_guard/robotops_status.hpp"
+#include <cstdint>
 #include <rclcpp/rclcpp.hpp>
 namespace pail_robotops {
 // Query-time, bounded graph observation. This is not an actuation test and

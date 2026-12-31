@@ -264,7 +264,9 @@ def role_build_args(role):
     distribution's pinned base, so the base is part of the role and not a choice of the caller."""
     import ros_distro
     distro = ros_distro.role_distro(role) if role in ROLES or role in VARIANT_ROLES else None
-    return {} if distro in (None, ros_distro.DEFAULT) else {'PAIL_ROS_BASE': ros_distro.BASE_IMAGES[distro]}
+    if distro in (None, ros_distro.DEFAULT):
+        return {}
+    return {'PAIL_ROS_BASE': ros_distro.BASE_IMAGES[distro], 'PAIL_ROS_RUNTIME_BASE': ros_distro.RUNTIME_BASE_IMAGES[distro]}
 
 
 def compute(root, role, arch, build_args=None):
@@ -274,8 +276,9 @@ def compute(root, role, arch, build_args=None):
         raise InputError('unknown architecture %r (known: %s)' % (arch, ', '.join(ARCHITECTURES)))
     if role not in roles(arch):
         raise InputError('role %s is not built for %s' % (role, arch))
-    if 'PAIL_ROS_BASE' in (build_args or {}):
-        raise InputError('PAIL_ROS_BASE is fixed by the role (%s), not passed by the caller' % role)
+    for fixed in ('PAIL_ROS_BASE', 'PAIL_ROS_RUNTIME_BASE'):
+        if fixed in (build_args or {}):
+            raise InputError('%s is fixed by the role (%s), not passed by the caller' % (fixed, role))
     build_args = dict(build_args or {}, **role_build_args(role))
     root = Path(root)
     recipe = _recipe_of(role)

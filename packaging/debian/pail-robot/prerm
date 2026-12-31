@@ -1,11 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Glowfly Identity Systems Co.,Ltd
-# On removal, stops the gate first and then the bridge. An upgrade keeps them running.
+# On removal, stops pail.target first (it stops the three services, also the agent's: a robot without its gate does
+# not drive) and then the gate and the bridge, each only while its unit file is still there (pail.target too: its file
+# belongs to pail-robot-agent, which a forced removal can take first). An upgrade keeps them running.
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    if systemctl cat pail.target >/dev/null 2>&1; then
+        systemctl stop pail.target || true
+    fi
     for unit in pail-gate.service pail-bridge.service; do
-        systemctl stop "$unit" || true
+        if systemctl cat "$unit" >/dev/null 2>&1; then
+            systemctl stop "$unit" || true
+        fi
     done
 fi
 exit 0

@@ -2,15 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Glowfly Identity Systems Co.,Ltd
 # remove keeps the configuration and the state. purge deletes /etc/pail, a staging folder left by an interrupted
-# pail-setup install, /var/lib/pail and the boot link pail-setup made; the user pail is kept (Debian practice).
+# pail-setup install, /var/lib/pail and the boot link pail-setup made; the user pail is kept (Debian practice: files
+# it still owns keep a named owner; the install guide says how to delete it). After the unit files are gone, a
+# pail.target that is still active is stopped: the unit file of the target belongs to this package.
 set -e
 if [ "$1" = purge ]; then
     rm -rf /etc/pail /etc/pail.staging /var/lib/pail
+    # the manufacturer's folder goes only when it is empty
+    rmdir /etc/pail-oem 2>/dev/null || true
     if [ -L /etc/systemd/system/multi-user.target.wants/pail.target ]; then
         rm -f /etc/systemd/system/multi-user.target.wants/pail.target
     fi
 fi
 if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
+    if systemctl is-active --quiet pail.target; then
+        systemctl stop pail.target || true
+    fi
+    systemctl reset-failed pail.target >/dev/null 2>&1 || true
 fi
 exit 0

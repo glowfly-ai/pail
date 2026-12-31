@@ -7,17 +7,25 @@ ARCHITECTURES = ('arm64', 'amd64')
 # Image roles. This file stays importable on its own (a guide step reads a tag with nothing else on the path), so the
 # role table lives here and ros_distro.py reads it. The distribution belongs to a gate ROLE: every bundle carries the
 # Humble gate; the amd64 bundle can also carry the Jazzy gate and the arm64 bundle the Lyrical gate (0.2.9), each as
-# one optional image archive.
+# one optional image archive. Since 0.2.11 the Humble gate is an optional archive too: the offline ZIP is the Microduck
+# demo (Issuer + Microduck, no ROS 2) and the TurtleBot3 demo is that ZIP plus the Humble gate archive.
 BASE_ROLES = ('issuer', 'microduck', 'tb3_gate')
 GATE_ROLES = {'humble': 'tb3_gate', 'jazzy': 'tb3_gate_jazzy', 'lyrical': 'tb3_gate_lyrical'}
 GATE_ARCHITECTURES = {'humble': ('arm64', 'amd64'), 'jazzy': ('amd64',), 'lyrical': ('arm64',)}
-OPTIONAL_ROLES = ('tb3_gate_jazzy', 'tb3_gate_lyrical')
+OPTIONAL_ROLES = ('tb3_gate', 'tb3_gate_jazzy', 'tb3_gate_lyrical')
 # optional image role -> (artifact key, file name). Written out so that the name a recipient sees can be searched for.
-OPTIONAL_ARCHIVES = {'tb3_gate_jazzy': ('gate_jazzy', 'PAIL-Core-Gate-Jazzy-{version}-{platform}-image.tar'),
+OPTIONAL_ARCHIVES = {'tb3_gate': ('gate', 'PAIL-Core-Gate-Humble-{version}-{platform}-image.tar'),
+                     'tb3_gate_jazzy': ('gate_jazzy', 'PAIL-Core-Gate-Jazzy-{version}-{platform}-image.tar'),
                      'tb3_gate_lyrical': ('gate_lyrical', 'PAIL-Core-Gate-Lyrical-{version}-{platform}-image.tar')}
 # optional image role -> what the archive holds and who needs it. The one place these sentences are written: the
 # loader (load), the diagnosis (doctor) and the release page (release, release_need) print the role's own.
 OPTIONAL_PURPOSE = {
+    'tb3_gate': {
+        'load': 'It holds the ROS 2 Humble gate image, which the TurtleBot3 demo (tb3, test-tb3) and the NVIDIA examples need; '
+                'the Microduck demo does not. Fetch it and run load again to use the TurtleBot3 demo.',
+        'doctor': 'the TurtleBot3 demo (tb3, test-tb3) and the NVIDIA examples need it; the Microduck demo does not',
+        'release': 'the ROS 2 Humble gate image for the TurtleBot3 demo and the NVIDIA examples',
+        'release_need': 'The Microduck demo does not need it; the TurtleBot3 demo (tb3, test-tb3) and the NVIDIA examples need it.'},
     'tb3_gate_jazzy': {
         'load': 'It holds the ROS 2 Jazzy gate image, which only an Isaac Sim 6.2.0 profile needs; fetch it and run load again to use that profile.',
         'doctor': 'only an Isaac Sim 6.2.0 (ROS 2 Jazzy) profile needs it',
@@ -74,7 +82,7 @@ def artifact_names(version, arch):
     """File names of one architecture's artifacts. This is the one place a name is made: tools and documents read it."""
     platform = 'linux-' + architecture(arch)
     names = {'issuer': f'PAIL-Issuer-Eval-{version}-{platform}-image.tar',
-             'runtime': f'PAIL-Core-Runtime-{version}-{platform}-images.tar',
+             'microduck': f'PAIL-Core-Microduck-{version}-{platform}-image.tar',
              'evaluation': f'PAIL-Evaluation-{version}' + ('' if arch == 'arm64' else '-' + platform) + '.zip',
              'offline': f'PAIL-Evaluation-{version}-{platform}-offline.zip'}
     for role in image_roles(arch):
@@ -86,10 +94,10 @@ def artifact_names(version, arch):
 
 def image_archives(version, arch):
     """The image archives of one architecture: which roles each holds and whether a bundle is complete without it.
-    The optional archive is fetched separately and is not inside the offline ZIP."""
+    An optional archive is fetched separately and is not inside the offline ZIP."""
     names = artifact_names(version, arch)
     rows = [{'key': 'issuer', 'name': names['issuer'], 'roles': ['issuer'], 'optional': False},
-            {'key': 'runtime', 'name': names['runtime'], 'roles': ['microduck', 'tb3_gate'], 'optional': False}]
+            {'key': 'microduck', 'name': names['microduck'], 'roles': ['microduck'], 'optional': False}]
     for role in image_roles(arch):
         if role in OPTIONAL_ROLES:
             key = OPTIONAL_ARCHIVES[role][0]

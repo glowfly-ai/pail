@@ -86,4 +86,5 @@ if ! node="$(pail_find pail_motion_bridge motion_bridge_node)"; then
   echo "PAIL PREFLIGHT FAIL: motion_bridge_node was not found (looked in: ${pail_find_searched}) [profile=${PAIL_PROFILE:-production} component=motion_bridge_entrypoint]" >&2
   exit "$PAIL_PREFLIGHT_EXIT_CONFIG"
 fi
+pail_start_delay motion_bridge
 exec "$node" "${ROS_ARGS[@]}"

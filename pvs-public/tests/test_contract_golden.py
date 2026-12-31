@@ -74,7 +74,8 @@ def reason_dump() -> dict[int, dict[str, str]]:
     # 2026-10-01 `OI-01`: ERR_REPORT_GAP (0x5A, LOCAL) — the robot agent's report queue overflow summary; 75 → 76.
     # 2026-10-18 P19-M1: ERR_BUNDLE_CLOCK/LIFETIME/POLICY (0x8B-0x8D, LOCAL) registered; 76 → 79.
     # 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE (0x45, BURST) and ERR_DUAL_CONFIG (0x8E, LOCAL); 79 → 81.
-    assert len(out) == 85, f"dump has {len(out)} entries — want 85"
+    # 2026-12-23 0.2.11: ERR_OUTPUT_UNHEARD (0x1B, BURST) — a command whose output nobody subscribes; 85 → 86.
+    assert len(out) == 86, f"dump has {len(out)} entries — want 86"
     return out
 
 
@@ -92,7 +93,10 @@ def record_dump() -> dict[str, int]:
     # 2026-09-04 AL-2(implementation contract D5)의 12 RecordContextSealed · 13 RecordPlanRejected 로 21종.
     # 2026-10-24 core-comm (PAIL-CORE-COMM-LLD-001 E/I): 100 RecordCoreOperation and 101 RecordCoreReport make 23.
     # The vector header was updated that day; this guard was not (found and corrected in the preview.35 presweep, 2026-10-25).
-    assert len(out) == 24, f"golden has {len(out)} record types; expected 24 (23 + PQ checkpoint)"
+    # 2026-12-20 1.1.9 supplement S1: 62 RecordSoftwareInventory makes 25.
+    # 2026-12-22: 63 RecordActionObserved and 64 RecordIssuerInputs make 27.
+    # 2026-12-26: 65 RecordRobotMode makes 28.
+    assert len(out) == 28, f"golden has {len(out)} record types; expected 28 (27 + 65 robot mode)"
     return out
 
 
@@ -120,7 +124,8 @@ def test_rd02_mirror_names_match_dump():
     # 2026-08-22 D-L6: 0x1A 미러 동반 등재로 11 → 12.
     # 2026-12-12 PQC D06: 0x45 registered together with its mirror entry; 12 -> 13.
     assert burst_verify.REASON_NAMES[0x46] == "ERR_TRUST_UNAVAILABLE"
-    assert checked == 14, f"mirror entries {checked} — want 14 (Q9)"
+    # 2026-12-23 0.2.11: 0x1B ERR_OUTPUT_UNHEARD registered together with its mirror entry; 14 -> 15.
+    assert checked == 15, f"mirror entries {checked} — want 15 (Q9)"
     print(f"GOLDEN-REASONS py mirror={checked} ok=True")
 
 
@@ -160,7 +165,8 @@ def test_rd04_missing_mirror_frozen():
     dump = reason_dump()
     burst_visible = {v for v, e in dump.items() if e["plane"] in ("BURST", "BOTH")}
     # 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE 0x45 (BURST) registered with its mirror entry: 34 -> 35, gap stays 22.
-    assert len(burst_visible) == 36, f"burst plane has {len(burst_visible)} codes — want 36 (§1.5)"
+    # 2026-12-23 0.2.11: ERR_OUTPUT_UNHEARD 0x1B (BURST) registered with its mirror entry: 36 -> 37, gap stays 22.
+    assert len(burst_visible) == 37, f"burst plane has {len(burst_visible)} codes — want 37 (§1.5)"
     missing = sorted(burst_visible - set(burst_verify.REASON_NAMES))
     assert missing == RD04_MISSING_ALLOWED, (
         f"미러 누락이 동결 목록과 다름:\n 신규 누락={[hex(v) for v in sorted(set(missing) - set(RD04_MISSING_ALLOWED))]}"
@@ -223,6 +229,13 @@ RT04_MISSING_ALLOWED = [
     "RecordContextSealed", "RecordPlanRejected",
     "RecordRecoveryTruncate",
     "RecordGraphMutation", "RecordAttestation", "RecordConfigSealed",
+    # 2026-12-20 1.1.9 supplement S1: 62 SOFTWARE_INVENTORY is evidence of OEM software state, not a PVS
+    # verdict input; the mirror does not read it.
+    "RecordSoftwareInventory",
+    "RecordActionObserved",
+    "RecordIssuerInputs",
+    # 2026-12-26: 65 ROBOT_MODE is what the issuer knows about each robot's mode; not a PVS verdict input.
+    "RecordRobotMode",
     "RecordLeaseGranted", "RecordLeaseReconciled", "RecordFleetCensus",
     "RecordLeaseRetracted", "RecordHaMembership", "RecordIdentityRefused",
     # 2026-10-24 core-comm receipts (100/101 = CORE_OPERATION / CORE_REPORT since preview.38): the mirror may omit them

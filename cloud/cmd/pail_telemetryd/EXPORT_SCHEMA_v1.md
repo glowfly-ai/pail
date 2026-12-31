@@ -124,6 +124,21 @@ omitted. Build claims follow the `pail-build:v1` format recorded in the chain.
 build is not evidence of a matching SBOM. Unreadable chain data returns HTTP 503 and
 `source=unreadable`. Do not report missing identity as verified.
 
+With more than one robot, a v1 row for `pep_gate`, `robot_agent` or `permit_mirror`
+is the last record of any robot, so it is not per-machine evidence. The v1 envelope then
+adds `ambiguous_fleet:true`, `fleet_robots` and `unattributed_records`; the envelope
+for a single robot is unchanged, and its `robot_agent` row shows the build the agent reports. `?v=2` returns the per-robot view: envelope `version:2`, `source`,
+`meaning` (`last_recorded_build`), `sbom_dir`, sorted `robots`, `unattributed_records`,
+`components` and `errors`. Each row adds `robot_id` and `attribution`: `shared` (issuer,
+telemetryd, once), `robot` (one row per robot and robot-side component), `unattributed`
+(a robot-side record without `robot_id`, never merged into a robot) or `none` (no robot
+known and no record). The value is the build the chain last recorded for that robot, not
+proof of what is running now. In v2 the SBOM named after the claimed hash
+(`<sbom_sha256>.cdx.json`) is checked first; if its bytes do not match the name, `state`
+is `hash_mismatch` with `note:content_addressed_corrupt`, without falling back to the
+older file name. Absent, empty, repeated or unknown `v` values other than `1` or `2`
+return HTTP 400; no `v` means version 1.
+
 ## Offline checking
 
 `pail_telemetryd -check <JSONL-file>` outputs `records`, `bad_lines`, `max_gap_ms`,

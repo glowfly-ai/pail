@@ -42,9 +42,23 @@ def settle_verdict(window,coast,final_state,expect_state,coast_pass_m,source):
     """('PASS'|'INCONCLUSIVE', window) for a post-stop window, or AssertionError. Failures (fixed before the runs):
     another final state, travel > 0.02 m, any applied command, readings outside the jitter envelope. A clean rest
     passes. Reading jitter on a body at rest (<= 2 % body samples, single-wheel spikes <= 0.2 rad/s, both-wheel
-    samples <= 5 %) passes when travel <= coast_pass_m and is INCONCLUSIVE above it; the classification is kept."""
+    samples <= 5 %) passes when travel <= coast_pass_m and is INCONCLUSIVE above it; the classification is kept.
+    0.2.11: isolated samples outside that envelope (no two adjacent, at most 2 % of the window, >= 90 % of wheel
+    readings at rest) are classified 'isolated_reading_spike' and judged the same way on travel; sustained or frequent
+    outside samples still fail. Windows recorded without the outside-sample counts keep the earlier rule.
+    0.2.11 (heading check): both jitter branches also need |heading change| <= SETTLE_HEADING_PASS_RAD for PASS (above:
+    INCONCLUSIVE); the isolated branch takes at most ISOLATED_SPIKE_MAX samples and needs a measured heading. A window
+    without the heading fields keeps the earlier rule in the 0.2.7 branch and records heading_checked: false."""
     label=window.get('label','settle');n=window['samples']
     window['coast_pass_m']=coast_pass_m;window['coast_pass_source']=source
+    heading=window.get('heading_change_rad');window['heading_pass_rad']=SETTLE_HEADING_PASS_RAD;window['heading_checked']=heading is not None
+
+    def rest(window):
+        # PASS only when travel and turn are both within their limits; above either the window is INCONCLUSIVE
+        over=[b for b,o in (('coast_above_limit',coast>coast_pass_m),('heading_change_above_limit',heading is not None and not abs(heading)<=SETTLE_HEADING_PASS_RAD)) if o]
+        if not over:
+            window['pass_basis']='at_rest_within_tolerance';return 'PASS',window
+        window['inconclusive_basis']=','.join(over);return 'INCONCLUSIVE',window
     if final_state!=expect_state or coast>.02 or window['applied_nonzero_samples']:
         raise AssertionError((label,'motion after stop',window))
     if window['body_moving_samples']==0 and window['wheel_within_ratio']>=.9:return 'PASS',window
@@ -53,10 +67,59 @@ def settle_verdict(window,coast,final_state,expect_state,coast_pass_m,source):
     if window['wheel_within_ratio']<.9 and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*n:jitter.append('wheel_reading_jitter')
     if jitter and window['body_moving_samples']<=.02*n and window['wheel_abs_max']<=.2 and window['both_wheels_moving_samples']<=.05*n:
         window['classification']=','.join(jitter)
-        if coast<=coast_pass_m:
-            window['pass_basis']='at_rest_within_tolerance';return 'PASS',window
-        return 'INCONCLUSIVE',window
+        return rest(window)
+    out=window.get('out_of_envelope_samples');run=window.get('out_of_envelope_longest_run')
+    if out is not None and run is not None and heading is not None and 1<=out<=min(ISOLATED_SPIKE_MAX,.02*n) and run<=1 and window['wheel_within_ratio']>=.9:
+        window['classification']='isolated_reading_spike'
+        return rest(window)
     raise AssertionError((label,'readings outside the jitter envelope after stop',window))
+
+
+SETTLE_HEADING_PASS_RAD=.0125      # 0.2.11: the 1 mm coast limit as a wheel arc at the TurtleBot3 half track 0.08 m
+ISOLATED_SPIKE_MAX=2               # 0.2.11: "one or two samples" (owner, 2026-12-17)
+
+
+def heading_change(snaps):
+    """Heading change over the window in rad: the sum of yaw_rate_from_pose over the samples after the first, times one
+    step. The step is the endpoint's physics_dt_s when every row carries the same value (the divisor of each row's
+    rate), checked against the median of the neighbouring simulation-time differences that advance; without it, that
+    median. None when a row lacks a field, time never advances, or the median differs from physics_dt_s by more than 10 %:
+    a wrong or bunched clock cannot hide a turn, and one row out of order does not count as one.
+    A non-finite rate gives a non-finite heading, which settle_verdict does not pass (R2)."""
+    if not all(type(s.get('yaw_rate_from_pose')) in (int,float) and type(s.get('simulation_time_s')) in (int,float) for s in snaps):return None
+    if len(snaps)<2:return 0.0
+    # only the steps that advance: rows recorded while the simulation is paused keep their time and add no turn
+    steps=sorted(d for d in (b['simulation_time_s']-a['simulation_time_s'] for a,b in zip(snaps,snaps[1:])) if d>0)
+    if not steps:return None
+    median=steps[(len(steps)-1)//2]
+    physics={s.get('physics_dt_s') for s in snaps}
+    if len(physics)==1 and type(next(iter(physics))) in (int,float):
+        step=next(iter(physics))
+        if not step>0 or not abs(median-step)<=.1*step:return None
+    else:
+        step=median
+    if not step>0:return None
+    return sum(s['yaw_rate_from_pose'] for s in snaps[1:])*step
+
+
+def post_stop_window(snaps):
+    """Reading counts of a post-stop window (endpoint snapshots, at least one). Body criteria use body speed and applied
+    targets; wheel rates are classified. Schema 3 rows are judged on position-derived rates; the SDK-reported velocities
+    stay in the window as evidence. 0.2.11: a sample is outside the envelope when the body moves (> 5 mm/s or
+    > 0.005 rad/s), a wheel exceeds 0.2 rad/s or both wheels exceed 0.05 rad/s; their count, longest consecutive run
+    and sequence numbers are recorded for settle_verdict."""
+    wheels=[abs(w) for s in snaps for w in wheel_rates(s)];reported=[abs(w) for s in snaps for w in s['wheel_velocity']]
+    body_moving=lambda s:body_speed(s)>.005 or abs(yaw_rate(s))>.005
+    both=lambda s:all(abs(w)>.05 for w in wheel_rates(s))
+    outside=[body_moving(s) or max(abs(w) for w in wheel_rates(s))>.2 or both(s) for s in snaps]
+    longest=run=0
+    for o in outside:
+        run=run+1 if o else 0;longest=max(longest,run)
+    return {'samples':len(snaps),'body_moving_samples':sum(1 for s in snaps if body_moving(s)),'wheel_within_ratio':sum(1 for w in wheels if w<=.05)/len(wheels),'wheel_abs_max':max(wheels),
+            'both_wheels_moving_samples':sum(1 for s in snaps if both(s)),'applied_nonzero_samples':sum(1 for s in snaps if s['applied_linear_x'] or s['applied_angular_z']),
+            'wheel_basis':'position_derived' if all(isinstance(s.get('wheel_velocity_from_angle'),list) for s in snaps) else 'reported','wheel_reported_abs_max':max(reported),'wheel_reported_within_ratio':sum(1 for w in reported if w<=.05)/len(reported),
+            'out_of_envelope_samples':sum(outside),'out_of_envelope_longest_run':longest,'out_of_envelope_seq':[s.get('seq') for s,o in zip(snaps,outside) if o],
+            'heading_change_rad':heading_change(snaps)}
 
 
 CASES=('normal','expired','constraint','target_mismatch','deadline','bridge_stall','gate_kill','endpoint_loss','monitor_loss','orphan','log_corruption')
@@ -277,15 +340,12 @@ class Case:
         cursor=self.mark('endpoint');time.sleep(2);later=self.snapshot();coast=displacement(zero,later)
         snaps=[r['snapshot'] for r in self.since(cursor,'endpoint') if r.get('event')=='endpoint']
         if not snaps:raise AssertionError((label,'no SDK samples in the post-stop window'))
-        wheels=[abs(w) for s in snaps for w in wheel_rates(s)];reported=[abs(w) for s in snaps for w in s['wheel_velocity']]
-        # Body criteria use body speed and applied targets only; wheel rates are classified below. Schema 3 rows are
-        # judged on position-derived rates; the SDK-reported velocities stay in the window as evidence.
-        body_moving=lambda s:body_speed(s)>.005 or abs(yaw_rate(s))>.005
-        window={'samples':len(snaps),'body_moving_samples':sum(1 for s in snaps if body_moving(s)),'wheel_within_ratio':sum(1 for w in wheels if w<=.05)/len(wheels),'wheel_abs_max':max(wheels),
-                'both_wheels_moving_samples':sum(1 for s in snaps if all(abs(w)>.05 for w in wheel_rates(s))),'applied_nonzero_samples':sum(1 for s in snaps if s['applied_linear_x'] or s['applied_angular_z']),'coast_m':coast,'final_state':later['state'],'final_reason':later['reason'],
-                'wheel_basis':'position_derived' if all(isinstance(s.get('wheel_velocity_from_angle'),list) for s in snaps) else 'reported','wheel_reported_abs_max':max(reported),'wheel_reported_within_ratio':sum(1 for w in reported if w<=.05)/len(reported)}
+        counts=post_stop_window(snaps);keys=list(counts)
+        window={k:counts[k] for k in keys[:6]};window.update(coast_m=coast,final_state=later['state'],final_reason=later['reason'])
+        window.update({k:counts[k] for k in keys[6:]})
         # Isolated reading spikes on a body that did not displace (orphan m5: 1/112 body samples, 6.5 um; gate_kill/
         # monitor_loss: single-wheel spikes) are classified; 0.2.7: they pass within the profile's travel tolerance.
+        # 0.2.11: one physics step outside the envelope (0.2.10 Humble deadline-2: 1/119, 0.98 rad/s, 0.2 mm) likewise.
         window['label']=label
         word,window=settle_verdict(window,coast,later['state'],expect_state,self.coast_pass_m,self.coast_pass_source)
         window.pop('label',None)

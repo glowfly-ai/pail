@@ -140,8 +140,8 @@ func printRetention(w io.Writer, rep retentionReport, skipped int) int {
 		fmt.Fprintln(w, "RETENTION retention=undeclared: the sealed policy has no retention: section")
 		return 0
 	}
-	fmt.Fprintf(w, "RETENTION retention=declared blackbox_years=%d anchor_years=%d lower_bound_years=%d\n",
-		rep.Years.BlackboxYears, rep.Years.AnchorYears, rep.Years.LowerBoundYears)
+	fmt.Fprintf(w, "RETENTION retention=declared blackbox_years=%d anchor_years=%d lower_bound_years=%d decision_data_years=%d\n",
+		rep.Years.BlackboxYears, rep.Years.AnchorYears, rep.Years.LowerBoundYears, rep.Years.DecisionDataYears)
 	for _, s := range rep.Segments {
 		fmt.Fprintf(w, "RETENTION seg=%d created=%s until=%s %s\n", s.Seq,
 			time.UnixMilli(int64(s.CreatedMs)).UTC().Format(time.RFC3339),

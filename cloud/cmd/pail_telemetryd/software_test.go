@@ -166,3 +166,43 @@ func mustView(t *testing.T, bb, sb string) softwareResponse {
 	}
 	return v
 }
+
+// T-BI1 (collector side): the agent's build comes from its own record 62; both answers show it, per robot in v2.
+func TestSW06_TheAgentsBuildIsShown(t *testing.T) {
+	dir, sb := t.TempDir(), t.TempDir()
+	kp, err := devcrypto.NewDevKeypair("k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := blackbox.OpenDir(dir, blackbox.Config{Signer: signer.NewLocal(kp)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(ms uint64, robot, entry, build string) {
+		b, _ := json.Marshal(map[string]any{"kind": "SOFTWARE_INVENTORY", "record_v": 1, "entry": entry, "robot_id": robot,
+			"observation": map[string]any{"entry": entry, "agent": map[string]any{"build_info": build}}})
+		if err := w.Append(blackbox.RecordSoftwareInventory, ms, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(1, "robot-01", "agent", "pail-build:v1:robot_agent:0.2.10:-:-:-")
+	put(2, "robot-01", "agent", "pail-build:v1:robot_agent:0.2.11:-:-:-")
+	put(3, "robot-01", "observation", "pail-build:v1:robot_agent:9.9.9:-:-:-")
+	put(4, "robot-02", "agent", "pail-build:v1:robot_agent:0.2.9:-:-:-")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, mustView(t, dir, sb), "robot_agent"); r.Source != "sealed" || r.Kind != "SOFTWARE_INVENTORY" || r.BuildInfoState != "valid" {
+		t.Fatalf("v1: %+v", r)
+	}
+	v2, _ := softwareViewV2(dir, sb)
+	got := map[string]string{}
+	for _, r := range v2.Components {
+		if r.Component == "robot_agent" {
+			got[r.RobotID] = r.BuildInfo
+		}
+	}
+	if got["robot-01"] != "pail-build:v1:robot_agent:0.2.11:-:-:-" || got["robot-02"] != "pail-build:v1:robot_agent:0.2.9:-:-:-" {
+		t.Fatalf("v2: %v", got)
+	}
+}

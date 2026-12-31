@@ -124,10 +124,31 @@ func TestDictionaryPopulation(t *testing.T) {
 	//   gate had been issuing without an entry. 76 → 79.
 	// 2026-12-12 PQC D06: ERR_DUAL_UNAVAILABLE (0x45, BURST) · ERR_DUAL_CONFIG (0x8E, LOCAL) — the
 	//   dual-signature refusals the gate issued without an entry. 79 → 81.
-	const want = 85
+	// 2026-12-23 0.2.11: ERR_OUTPUT_UNHEARD (0x1B, BURST) — the gate refuses a command whose output nobody
+	//   subscribes; before, it permitted, published to nobody and reported the step complete. 85 → 86.
+	const want = 86
 	if len(table) != want {
 		t.Errorf("DN3 등재는 %d항목이어야 한다, got %d — 마일스톤과 사전이 어긋났다",
 			want, len(table))
+	}
+}
+
+// TestOutputUnheardClassified — 0.2.11 (start-up and link robustness functional LLD §6.2). The expected fields come from the
+// design, not from the table under test: nobody subscribing the gate's output is an anomaly of the robot's programs
+// (not tampering, not a normal defence), it is seen by the robot (BURST), and it does not resolve by retrying the
+// same plan at once — the bridge has to be there first (CONDITIONAL, floor 2 s as for the other conditional
+// refusals of the 0x1X block).
+func TestOutputUnheardClassified(t *testing.T) {
+	w := Entry{Code: "ERR_OUTPUT_UNHEARD", Value: 0x1B, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 2000}
+	got, ok := Lookup(w.Code)
+	if !ok {
+		t.Fatalf("%s is not registered — the burst would carry 0xFF", w.Code)
+	}
+	if got != w {
+		t.Errorf("%s: got %+v, want %+v", w.Code, got, w)
+	}
+	if ValueOf(w.Code) == Unregistered {
+		t.Errorf("%s: ValueOf returns the unregistered 0xFF", w.Code)
 	}
 }
 

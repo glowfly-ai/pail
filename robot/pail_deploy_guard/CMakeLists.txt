@@ -58,6 +58,11 @@ if(BUILD_TESTING)
   target_include_directories(test_config_seal PRIVATE include)
   add_test(NAME config_seal COMMAND test_config_seal)
 
+  # T-LG-U: when a program that misses a link it needs leaves to be started again (no ROS, no real time).
+  add_executable(test_link_guard test/test_link_guard.cpp)
+  target_include_directories(test_link_guard PRIVATE include)
+  add_test(NAME link_guard COMMAND test_link_guard ${CMAKE_CURRENT_BINARY_DIR})
+
   # `L10` : the process-identity line. Three implementations
   # emit it (C++ nodes, the Python perception node, Go services) and each is
   # measured where it lives — a shared test would let one of them go silent

@@ -86,10 +86,28 @@
     if (picked.others) lines.push(esc(t('fl.ev.others'))+' '+esc(picked.others));
     return lines.join('<br>');
   }
+  // The mode of a robot as the verified ledger holds it: the mode an operator registered at the issuer and
+  // the mode word of the robot's last report. The answer carries it only for a robot that is registered as
+  // observing or reports anything but enforce. Every sentence is the dictionary's; no value of the answer
+  // is put into the page, and a state this page does not know says nothing.
+  const MODE_LINES = {
+    'MISMATCH|WARNING|observe': ['warning', 'fl.mode.warn_observe'],
+    'MISMATCH|WARNING|invalid': ['warning', 'fl.mode.warn_invalid'],
+    'MISMATCH|NOTICE|enforce': ['notice', 'fl.mode.notice_enforce'],
+    'MATCH||observe': ['observe', 'fl.mode.observe'],
+    'NOT_REPORTED||': ['observe', 'fl.mode.observe_unreported']};
+  function modeHTML(raw) {
+    const m = raw && raw.ledger_detail && raw.ledger_detail.robot_mode;
+    if (!m || typeof m !== 'object') return '';
+    const line = MODE_LINES[[m.state, m.severity || '', m.reported || ''].join('|')];
+    if (!Array.isArray(line) || (m.state !== 'MISMATCH' && m.registered !== 'observe')) return '';
+    return '<div class="mobs-mode '+line[0]+'">'+esc(t(line[1]))+'</div>';
+  }
   // A cell is two lines: the value, and how good the observation is. The rest
   // is behind "Evidence".
   function facetHTML(kind, f, picked, key) {
     return '<div class="mobs-facet '+f.quality.toLowerCase()+'"><div class="mobs-value">'+value(kind,f)+'</div>'+
+      (kind === 'ledger' ? modeHTML(f.raw) : '')+
       '<div class="mobs-small">'+coded('fl.quality.', f.quality)+(f.active || !f.last ? '' : ' · '+esc(t('fl.last_only')))+'</div>'+
       '<details data-key="'+esc(key)+'"><summary>'+esc(t('fl.evidence'))+'</summary>'+evidence(kind,f,picked||{provider:'',others:0})+'</details></div>';
   }

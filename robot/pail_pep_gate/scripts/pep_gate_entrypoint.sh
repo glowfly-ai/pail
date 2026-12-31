@@ -205,4 +205,5 @@ if ! node="$(pail_find pail_pep_gate pep_gate_node)"; then
   echo "PAIL PREFLIGHT FAIL: pep_gate_node was not found (looked in: ${pail_find_searched}) [profile=${PAIL_PROFILE:-production} component=pep_gate_entrypoint]" >&2
   exit "$PAIL_PREFLIGHT_EXIT_CONFIG"
 fi
+pail_start_delay pep_gate
 exec "$node" "${ROS_ARGS[@]}"

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+# Vocabulary of the action record (oss/spec/ACTION_RECORD.md). The Go reader uses this file; the C++ writer is compared with it.
+set	of	name	shape	unit	meaning
+kind		base_motion			how far the base moved
+kind		joint_group			a group of joints
+kind		tool_motion			motion of the tool
+kind		gripper			a gripper or a hand
+kind		contact_force			force at a contact
+kind		gait			walking
+kind		posture			attitude of the body
+kind		controller_result			what a controller reported
+kind		robot_report			the word of the robot that it is done, no evidence of physical success
+type	base_motion	sensor_msgs/msg/JointState	wheel_joints		message type; the fourth column is the reader it needs
+type	base_motion	unitree_go/msg/SportModeState	unitree_sport		message type; the fourth column is the reader it needs
+type	base_motion	nav_msgs/msg/Odometry			message type; the fourth column is the reader it needs
+type	joint_group	sensor_msgs/msg/JointState			message type; the fourth column is the reader it needs
+type	gripper	sensor_msgs/msg/JointState			message type; the fourth column is the reader it needs
+type	tool_motion	geometry_msgs/msg/PoseStamped			message type; the fourth column is the reader it needs
+type	contact_force	geometry_msgs/msg/WrenchStamped			message type; the fourth column is the reader it needs
+type	gait	unitree_go/msg/SportModeState	unitree_sport		message type; the fourth column is the reader it needs
+type	posture	sensor_msgs/msg/Imu			message type; the fourth column is the reader it needs
+type	posture	unitree_go/msg/SportModeState	unitree_sport		message type; the fourth column is the reader it needs
+type	controller_result	control_msgs/action/FollowJointTrajectory			message type; the fourth column is the reader it needs
+type	robot_report	pail_msgs/msg/StepComplete			message type; the fourth column is the reader it needs
+delivered_type		geometry_msgs/msg/Twist			a command on its way to the drive
+delivered_type		geometry_msgs/msg/TwistStamped			a command on its way to the drive
+delivered_type		control_msgs/action/FollowJointTrajectory			a command on its way to the drive
+value	base_motion	distance_m	number	m	length of the path, small wobble left out
+value	base_motion	net_m	number	m	straight distance from start to end
+value	base_motion	yaw_rad	number	rad	all turning added up
+value	base_motion	max_linear_mps	number	m/s	largest median of three neighbouring speeds
+value	base_motion	max_raw_linear_mps	number	m/s	largest single speed
+value	base_motion	max_angular_rps	number	rad/s	largest median of three neighbouring turning speeds
+value	base_motion	max_raw_angular_rps	number	rad/s	largest single turning speed
+value	base_motion	moving_ms	number	ms	time in motion
+value	joint_group	joints	texts		names, in the order of the other lists
+value	joint_group	start_rad	numbers	rad	position at the start
+value	joint_group	end_rad	numbers	rad	position at the end
+value	joint_group	min_rad	numbers	rad	smallest position
+value	joint_group	max_rad	numbers	rad	largest position
+value	joint_group	max_rps	numbers	rad/s	largest median of three neighbouring speeds
+value	joint_group	max_raw_rps	numbers	rad/s	largest single speed
+value	joint_group	max_nm	numbers	N·m	largest torque
+value	tool_motion	start_m	numbers	m	position at the start
+value	tool_motion	end_m	numbers	m	position at the end
+value	tool_motion	distance_m	number	m	length of the path
+value	tool_motion	max_mps	number	m/s	largest median of three neighbouring speeds
+value	tool_motion	max_raw_mps	number	m/s	largest single speed
+value	gripper	start_m	number	m	opening at the start
+value	gripper	end_m	number	m	opening at the end
+value	gripper	max_n	number	N	largest force
+value	gripper	holding	bool		the controller said that it holds something
+value	contact_force	max_n	number	N	largest force
+value	contact_force	above_ms	number	ms	time above the threshold
+value	gait	gait	text		gait as the robot names it
+value	gait	steps	number		steps
+value	gait	feet_contact	numbers		feet on the ground
+value	posture	max_tilt_rad	number	rad	largest tilt
+value	posture	min_height_m	number	m	smallest height of the body
+value	posture	fallen	bool		tilted beyond the limit for 200 ms
+value	controller_result	result	number		result code of the controller
+value	controller_result	max_error_rad	number	rad	largest error the controller reported
+value	robot_report	report	text		what the robot said
+entry		action			what was observed while a permit was live
+entry		unlinked_motion			motion without a permit
+entry		gap			something was not recorded
+entry		heartbeat			the observer is running
+entry		module			state of the module in the robot agent
+entry		conflict			a second, different record under a number already used
+basis		measured			a sensor measured it
+basis		estimated			calculated from several sensors
+basis		claimed			a controller or the robot said so; not a measurement
+source_auth		sros2			the topic is protected by SROS 2
+source_auth		none			the topic is not authenticated
+channel_state		ok			measured from start to end
+channel_state		partial			parts of the time were not measured
+channel_state		absent			nothing was measured; there are no values
+reason		gap_start			no measurement at the start
+reason		gap_middle			no measurement in the middle
+reason		gap_end			no measurement at the end
+reason		frozen_position			commands went out for a second and not one position value changed
+reason		frozen_time			messages came, but the time of the sensor stood still
+reason		invalid			values that cannot be used were left out
+stop_state		already_still			it stood still when the permit ended
+stop_state		stopped			it was seen to stop after the permit ended
+stop_state		not_seen			it was observed for settle_s and did not stop
+stop_state		overlapped			a new permit came before this could be seen
+stop_state		not_measured			too few samples to say
+end_reason		completed			the gate reported the permit used up
+end_reason		blocked			the gate blocked a command
+end_reason		estop			the gate reported an emergency stop
+end_reason		replaced			another permit took its place
+end_reason		permit_lost			the permit signal stopped
+end_reason		observer_stopped			the observer was stopped
+end_reason		stopped			motion without a permit: it stood still again
+end_reason		permit_started			motion without a permit: a permit began
+end_reason		not_measured			motion without a permit: the measurement stopped
+end_match		token			the message named the permit
+end_match		state_only			the message named no permit; the open one was ended
+end_match		signal			the permit signal stopped
+end_match		new_token			a message named another permit
+mode		enforce			the gate blocks
+mode		observe			the gate only judges
+mode					not known
+link		not_connected			the observer was not connected to the sender during the whole part
+link		partly			the observer was not connected to the sender during some of the part
+gap_reason		observer_lost			the observer started again; what it had not sent is lost
+gap_reason		observer_silent			nothing came from the observer for 180 s
+gap_reason		observer_overflow			the memory of the observer was full
+gap_reason		observer_refused			the agent refused records of the observer
+gap_reason		queue_full			the queue of the agent was full
+gap_reason		agent_down			the agent was not running
+gap_reason		link_lost			the observer was not connected to a source and joined the robot's network again
+gap_reason		refused			the Issuer refused a record for good; the agent kept it on the robot and sent this in its place
+module_state		enabled			on
+module_state		config_rejected			the configuration was refused; nothing is observed

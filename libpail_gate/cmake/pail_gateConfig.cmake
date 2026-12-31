@@ -6,6 +6,7 @@
 #   pail_gate::pail_gate_core_nopb  the same core without protobuf and libsodium; refuses every token
 #   pail_gate::pail_gate            shared library, the C ABI
 #   pail_gate::wall_floor           the wall-clock floor alone (read and judgment), no libsodium or protobuf
+#   pail_gate::policy               the policy loader alone ("does the policy say observe?"), yaml-cpp only
 #   pail_gate::headers              the headers alone
 #   pail_gate::pail_gate_core_tsan  only from a build with -DPAIL_TSAN=ON: the core instrumented for ThreadSanitizer
 #   pail_gate_PROTO_DIR             the pail.proto and token_service.proto the core was compiled from

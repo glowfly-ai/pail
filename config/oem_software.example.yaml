@@ -1,0 +1,31 @@
+# Example manifest of the optional software observation (robot agent). Written and kept by the machine manufacturer.
+# Copy it to /etc/pail-oem/oem_software.yaml, change every value, check it, then restart the agent:
+#   sudo -u pail pail_robot_agent --check-software
+#   sudo systemctl restart pail-robot-agent
+# The manifest says what to observe. It does not say which values are allowed: PAIL records what changed and when, and
+# the manufacturer compares that with its own update records.
+version: 2
+robot_id: robot-01                  # the robot name this PAIL installation uses
+machine_serial: "SERIAL-NUMBER"     # as on the machine's nameplate
+controllers:
+  - id: safety-controller
+    model: "Manufacturer model name"
+components:
+  - id: safety_controller_firmware
+    name: "Safety controller firmware"
+    kind: software                  # software or config
+    required: true                  # true: needed for safe operation; its absence is reported
+    controller: safety-controller
+    paths: ["/opt/oem/safety/firmware.bin"]
+    # Optional. Without it the running version is recorded as not checked. The program sits directly in /opt/oem/bin,
+    # runs without a shell and prints one line: {"version": "3.2.1", "sha256": "..."}
+    # Only the first line is read, and it may be at most 4096 bytes long.
+    # readback: {exec: /opt/oem/bin/safety_version, args: ["--json"], timeout_ms: 2000}
+  - id: safety_zones
+    name: "Safety zone configuration"
+    kind: config
+    required: true
+    controller: safety-controller
+    paths: ["/opt/oem/safety/zones.yaml"]
+interval_s: 60                      # measured on every change and at this interval
+full_rescan_h: 24

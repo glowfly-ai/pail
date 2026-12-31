@@ -97,6 +97,11 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		return exitFailure
 	}
 	now := time.Now()
+	// to-do row 130: an observe robot says so before anything else, and its bridge is expected to have stood down
+	observe := policyObserve(filepath.Join(etc, "policy.yaml"))
+	if observe {
+		fmt.Fprintln(stdout, observeBanner)
+	}
 	var lines []checkLine
 	add := func(id, verdict, format string, a ...interface{}) {
 		lines = append(lines, checkLine{id, verdict, fmt.Sprintf(format, a...)})
@@ -120,17 +125,8 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		if s.root != "" {
 			add("CK-2", "SKIP", "services not queried (--root)")
 		} else {
-			var down []string
-			for _, unit := range stopOrder {
-				if !serviceActive(unit) {
-					down = append(down, unit)
-				}
-			}
-			if len(down) > 0 {
-				add("CK-2", "FAIL", "not active: %s", strings.Join(down, ", "))
-			} else {
-				add("CK-2", "PASS", "%s are active", strings.Join(stopOrder, ", "))
-			}
+			id, verdict, text := judgeServices(observe, serviceActive)
+			add(id, verdict, "%s", text)
 		}
 		if s.root != "" && testJournal == "" {
 			for _, id := range []string{"CK-3", "CK-4", "CK-5"} {
@@ -149,12 +145,17 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 			}
 			time.Sleep(time.Second)
 		}
-		add(judgeGate(j["pail-gate.service"]))
-		if hasLine(j["pail-bridge.service"], bridgePrefl) {
-			add("CK-4", "PASS", "the bridge passed its start-up checks")
-		} else {
-			add("CK-4", "FAIL", "no line %q in this start of pail-bridge.service", bridgePrefl)
+		id3, verdict3, text3 := judgeGate(j["pail-gate.service"])
+		if verdict3 == "PASS" {
+			if ok, word := judgeGateWord(observe, j["pail-gate.service"], allowedReaders(etc)); !ok {
+				verdict3, text3 = "FAIL", word
+			} else if word != "" {
+				text3 += "; " + word
+			}
 		}
+		add(id3, verdict3, "%s", text3)
+		id4, verdict4, text4 := judgeBridge(observe, j[bridgeUnit])
+		add(id4, verdict4, "%s", text4)
 		add(judgeLinks(j["pail-gate.service"], j["pail-robot-agent.service"]))
 	}
 

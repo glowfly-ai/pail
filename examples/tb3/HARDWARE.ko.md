@@ -9,9 +9,9 @@
   준비되면 다른 터미널에서 `evaluation.py stop-tb3 --state /tmp/hw-state`로 정지합니다
   (각 명령 앞에 `python3`). 설정은 `/tmp/hw-state/runtime/config`에 있습니다.
 - 아래 명령은 `pail-core`의 쓰기 가능한 작업 사본에서 실행합니다. Issuer 소스는 필요 없습니다.
-- 운영 PC는 `pail/issuer-eval:0.2.10`, 로봇 agent는 공개
-  `pail/core-microduck:0.2.10`, 게이트 기준 이미지는
-  `pail/core-tb3-gate:0.2.10`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
+- 운영 PC는 `pail/issuer-eval:0.2.11`, 로봇 agent는 공개
+  `pail/core-microduck:0.2.11`, 게이트 기준 이미지는
+  `pail/core-tb3-gate:0.2.11`입니다. 이는 이번 배포의 태그입니다(Linux amd64 꾸러미의 태그에는 `-amd64` 접미사가 붙습니다).
   잠금 이미지 ID를 확인하고 이 게이트 기준 이미지에 vendor 드라이버를 추가합니다.
 - Mac/Linux 호스트에서 공개 네이티브 도구를 빌드합니다(Go 1.27.2+와 의존성 캐시 또는
   인터넷이 필요합니다; 임시 패키지는 자동 제거됩니다):
@@ -66,9 +66,9 @@ English (canonical): [`HARDWARE.md`](HARDWARE.md)
 - 벤더 드라이버 이미지: 운영자 PC 에서 그 게이트 이미지 위에 빌드해 로봇에 싣는다:
 
 ```sh
-docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.10 \
+docker build --build-arg PAIL_TB3_GATE_IMAGE=pail/core-tb3-gate:0.2.11 \
   -t pail/tb3-hardware:<tag> -f examples/tb3/hardware/Dockerfile examples/tb3/hardware
-docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.10 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
+docker save pail/tb3-hardware:<tag> pail/core-microduck:0.2.11 | gzip -1 | ssh <user>@<robot> 'gunzip | docker load'
 ```
 
 Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `ros-humble-turtlebot3-bringup`
@@ -98,6 +98,22 @@ Dockerfile 은 공개 게이트 이미지에 `ros-humble-turtlebot3-node` 와 `r
 export PAIL_HW_STATE=/path/to/demo/state PAIL_HW_ROBOT_ID=robot-01
 examples/tb3/hardware/issuer_host.sh robot-config /tmp/robot-config
 ```
+
+관측 모드로 PoC 를 할 때는 `--mode observe` 를 붙인다. 관측 모드에서는 구동 드라이버가 `/cmd_vel` 을 그대로 읽고,
+게이트는 명령을 하나하나 판정하고 기록만 하며 아무것도 막지 않는다. 이 옵션을 주면 폴더의 `policy.yaml` 에
+`gate_mode: observe` 가 들어가고, 구동 드라이버의 enclave 가 `/cmd_vel` 도 구독할 수 있게 된다. 그 권한은 새 폴더
+안에서만 키 저장소의 권한 CA 로 다시 서명된다. 이런 폴더는 `pail-setup install --accept-observe` 로 설치한다. 순서는
+`docs/INSTALL_APT.ko.md` 의 "강제와 관측 사이의 전환" 에 있다. 이런 폴더를 이 문서의 시작 스크립트에 주지 말 것.
+`start_demo_rig.sh` 는 강제 배치만 돌리고 `REFUSED` 로 답한다. `gate_mode: observe` 줄을 손으로 지워도 구동 드라이버의
+`/cmd_vel` 권한이 폴더에 남아 있으면 마찬가지다.
+스크립트를 돌리는 사용자가 폴더를 읽지 못하면, 스크립트는 게이트 이미지 안에서 uid 10001 로 폴더를 검사한다. 그 검사가
+실패해도 `REFUSED` 로 답한다.
+
+Issuer 는 로봇마다 등록된 모드를 가진다. 관측 폴더를 만든 뒤 `issuer_host.sh robot-mode observe` 를 실행한다. 이 명령은
+로봇(`PAIL_HW_ROBOT_ID`)을 Issuer 의 모드 목록, 곧 상태 폴더의 `runtime/config/robot_modes.yaml` 에 올린다.
+`issuer_host.sh robot-mode enforce` 는 목록에서 뺀다. 목록에 없는 로봇은 강제 모드다. `up` 이 이 목록을 Issuer 에 넘기고
+Issuer 는 시작할 때 읽으므로, 바꾼 뒤에는 `down` 과 `up` 을 실행한다. `robot-config` 자체는 상태 폴더에 아무것도 쓰지
+않는다. Issuer 가 이 목록으로 무엇을 하는지는 `docs/INSTALL_APT.ko.md` 의 "관측 모드에 대해 알아 둘 것" 에 있다.
 
 | 로봇에 주는 것 | 운영자 PC 에 남기는 것 |
 |---|---|
@@ -144,7 +160,7 @@ ssh <user>@<robot> 'mkdir -p pail-hw/control && echo "{\"seq\": 0, \"instruction
 echo raised > pail-hw/control/hardware_confirmed          # 운영자의 진술, 운영자가 쓴다
 export PAIL_HW_CONFIG=/home/<user>/pail-robot-config \
        PAIL_HW_CLOUD_ADDR=<pc-ip>:50064 \
-       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.10 \
+       PAIL_HW_SERVICES_IMAGE=pail/core-microduck:0.2.11 \
        PAIL_HW_GATE_IMAGE=pail/tb3-hardware:<tag>
 # 첫 기동 전에 한 번: 게이트의 판 바닥값(production 프로파일, 0.2.4)
 sudo install -d -o 10001 -g 10001 -m 700 pail-hw/state
@@ -168,7 +184,7 @@ pail-hw/start_demo_rig.sh status
 네트워크 네임스페이스 하나를 `--cap-drop ALL` 로 공유한다. 선택 변수: `PAIL_HW_ROBOT_ID`
 (`robot-01`), `PAIL_HW_MODEL`(`waffle_pi`; 벤더 파라미터 파일 선택), `PAIL_HW_USB_PORT`
 (`/dev/ttyACM0`), `PAIL_HW_TARGET`(`sample-box`), `PAIL_HW_MAX_STEP_S`(`30`, 플래너가 절대 넘지 않는
-정책의 스텝 한도), `PAIL_HW_PROFILE`(`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`(`86400`), `PAIL_HW_TOKEN_FETCH_MODE`(기본 미설정: 게이트의 기본 조회 방식, `per_command`: 명령마다 조회, 8절). `PAIL_HW_DEPLOYMENT_ID`(기본 미설정)를 주면 게이트·브리지가 `state/gate_status.sock`·`state/bridge_status.sock`(mode 0600)에서 로컬 상태 질의에 답하고 에이전트가 `state/agent.sock`(mode 0660)에 gRPC 자기 프로브를 연다(모두 uid/gid 10001 소유). 파일 모드는 첫 층일 뿐이다 — 에이전트 리스너는 Northbound·Token·Operator 서비스도 나르고, `ProbeSelf` 자체는 커널 peer UID 가 에이전트 소유자거나 root 인 호출자에게만 답한다. 어느 리스너가 어느 서비스를 나르고 각 메서드가 무엇을 검사하는지는 [`spec/ROBOT_OPERATIONS.md`](../../spec/ROBOT_OPERATIONS.ko.md) §2 에 있다. 소멸자 없이 죽은 노드(`docker rm -f`, SIGKILL)는 소켓 파일을 남기는데, 다음 기동은 같은 uid 소유의 소켓이면서 아무도 듣지 않을 때만 인수하고(로그 `RO_STATUS: stale endpoint reclaimed`) 살아 있거나 남의 것이면 78로 거부한다. `start_demo_rig.sh down`은 리그의 소켓 파일을 지운다.
+정책의 스텝 한도), `PAIL_HW_PROFILE`(`production`), `PAIL_HW_KEYRING_MAX_LIFETIME_SEC`(`86400`), `PAIL_HW_TOKEN_FETCH_MODE`(기본 미설정: 게이트의 기본 조회 방식, `per_command`: 명령마다 조회, 8절). `PAIL_HW_SOFTWARE_DIR`(기본 미설정, `oem_software.yaml`이 든 폴더)를 주면 에이전트가 기계 자체의 소프트웨어를 관찰한다. `PAIL_HW_SOFTWARE_FILES`는 관찰할 폴더, `PAIL_HW_SOFTWARE_GID`는 `software/`를 읽고 작업을 알릴 수 있는 그룹이다. `PAIL_HW_ACTION_CONFIG`(기본값 없음, `action_observation.yaml`이 있는 폴더. `PAIL_HW_SOFTWARE_DIR`도 쓰면 같은 폴더)는 허가마다 로봇에서 관측한 것을 기록하는 컨테이너를 하나 더 띄웁니다. 키 저장소에 `/action_observer_1496780342` 구역이 있어야 합니다. `PAIL_HW_DEPLOYMENT_ID`(기본 미설정)를 주면 게이트·브리지가 `state/gate_status.sock`·`state/bridge_status.sock`(mode 0600)에서 로컬 상태 질의에 답하고 에이전트가 `state/agent.sock`(mode 0660)에 gRPC 자기 프로브를 연다(모두 uid/gid 10001 소유). 파일 모드는 첫 층일 뿐이다 — 에이전트 리스너는 Northbound·Token·Operator 서비스도 나르고, `ProbeSelf` 자체는 커널 peer UID 가 에이전트 소유자거나 root 인 호출자에게만 답한다. 어느 리스너가 어느 서비스를 나르고 각 메서드가 무엇을 검사하는지는 [`spec/ROBOT_OPERATIONS.md`](../../spec/ROBOT_OPERATIONS.ko.md) §2 에 있다. 소멸자 없이 죽은 노드(`docker rm -f`, SIGKILL)는 소켓 파일을 남기는데, 다음 기동은 같은 uid 소유의 소켓이면서 아무도 듣지 않을 때만 인수하고(로그 `RO_STATUS: stale endpoint reclaimed`) 살아 있거나 남의 것이면 78로 거부한다. `start_demo_rig.sh down`은 리그의 소켓 파일을 지운다.
 
 첫 명령 전에 로그 셋을 읽는다:
 
@@ -182,11 +198,32 @@ docker logs pailhw-agent 2>&1 | tail -3                # burst CHECKPOINT 줄: �
 것이고, `restart-agent` 는 이슈어 주소가 바뀌었을 때 쓴다. `up` 은 자기 매개변수를 `rig.env`
 (경로와 이미지 이름, 비밀 없음)에 남겨 두므로 콘솔이 ssh 로 부르는 재시작이 `up` 과 똑같이 뜬다.
 
+### 켜는 간격, 다시 켜기, CPU 코어
+
+`up`에서 스크립트는 브리지를 켜기 전과 게이트를 켜기 전에 `PAIL_HW_START_SPACING_S`초를 기다립니다(기본 13, 0이면
+기다리지 않습니다). 프로그램들이 ROS 2 통신에 한꺼번에 들어오지 않게 하기 위해서입니다. `restart-gate`는 기다리지
+않습니다. 게이트와 브리지는 `--restart on-failure:5`로 돕니다. 필요한 연결이 계속 없으면 종료 상태 75로 끝나고 docker가
+다시 켭니다(`PAIL_LINK_GUARD`. 규칙과 로그 줄은 설치 안내의 "켜는 순서와 프로그램 사이의 연결"에 있습니다). 게이트와
+에이전트에 코어를 따로 주려면 `up` 뒤에 컨테이너를 고정합니다.
+
+```text
+docker update --cpuset-cpus 2-3 pailhw-gate pailhw-agent
+docker update --cpuset-cpus 0-1 pailhw-bridge pailhw-planner pailhw-robot pailhw-drive pailhw-safety pailhw-evidence pailhw-base pailhw-observer pailhw-net
+```
+
+이 로봇에서는 이렇게 했을 때, 다른 프로그램이 들어오는 동안 10 ms를 넘긴 게이트 판정이 42건에서 6건으로
+줄었습니다(주행 5번씩). 나머지 두 코어의 프로그램들이 무엇을 잃는지는 재지 못했습니다.
+
+`up`은 그런 회복을 기다립니다. docker가 다시 켜는 중인 게이트나 브리지는 끝난 것으로 치지 않고, 리그가 동작할
+때까지 120초가 아니라 최대 480초를 기다립니다(90, 90, 180초의 세 번과 그 뒤의 연결). 게이트나 브리지가 포기했다고
+알리면 `RIG_FAILED: a program gave up waiting for a link it needs (...)`로 바로 끝납니다. `restart-gate`는 콘솔이
+기다리는 시간에 맞춰 120초 그대로입니다. 행동 관측기는 게이트보다 간격만큼 뒤에 켜집니다.
+
 ## 5. 운영자 쪽
 
 ```sh
 export PAIL_HW_STATE=/path/to/demo/state \
-       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.10 \
+       PAIL_HW_CLOUD_IMAGE=pail/issuer-eval:0.2.11 \
        PAIL_HW_ISSUER_IP=<pc-ip>
 examples/tb3/hardware/issuer_host.sh up            # ISSUER_UP <pc-ip>:50064 …
 ```

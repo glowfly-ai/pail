@@ -12,6 +12,7 @@ import (
 	"github.com/glowfly/pail/services/internal/blackbox"
 	pb "github.com/glowfly/pail/services/proto/pailv1"
 	"google.golang.org/protobuf/proto"
+	"sort"
 	"sync"
 	"time"
 )
@@ -26,22 +27,30 @@ const DefaultMaxBytes = 64 << 20
 // Entry is a receipt/tombstone in the existing authenticated blackbox chain.
 // A prepared entry with no final record is UNKNOWN after a crash, never absent.
 type Entry struct {
+	// ResolvedBy and EndedBy name the cancel (its Key) that released an operation without an outcome: ResolvedBy
+	// when that cancel ended the plan, EndedBy when it did not (the plan had ended before, or the operation belongs
+	// to no plan). They are two fields because an Issuer up to 0.2.10 refuses to start on a ResolvedBy whose cancel
+	// answered cancelled=false; it skips EndedBy and goes on holding the robot.
 	ResolvedBy string `json:"resolved_by,omitempty"`
-	Chain      string `json:"chain,omitempty"`
-	Payload    []byte `json:"payload,omitempty"`
-	Version    int    `json:"v"`
-	Key        string `json:"key"`
-	Scope      string `json:"scope"`
-	Robot      string `json:"robot"`
-	Plan       string `json:"plan,omitempty"`
-	Kind       string `json:"kind"`
-	ID         string `json:"id"`
-	Digest     []byte `json:"digest"`
-	Phase      string `json:"phase"`
-	Response   []byte `json:"response,omitempty"`
-	Critical   bool   `json:"critical,omitempty"`
-	AtMS       int64  `json:"at_ms"`
-	Recovered  bool   `json:"-"`
+	EndedBy    string `json:"ended_by,omitempty"`
+	// RefusedFor, on a submission, lists the reports without a plan (their Keys) it was refused for. Cancelling
+	// this plan releases them.
+	RefusedFor []string `json:"refused_for,omitempty"`
+	Chain      string   `json:"chain,omitempty"`
+	Payload    []byte   `json:"payload,omitempty"`
+	Version    int      `json:"v"`
+	Key        string   `json:"key"`
+	Scope      string   `json:"scope"`
+	Robot      string   `json:"robot"`
+	Plan       string   `json:"plan,omitempty"`
+	Kind       string   `json:"kind"`
+	ID         string   `json:"id"`
+	Digest     []byte   `json:"digest"`
+	Phase      string   `json:"phase"`
+	Response   []byte   `json:"response,omitempty"`
+	Critical   bool     `json:"critical,omitempty"`
+	AtMS       int64    `json:"at_ms"`
+	Recovered  bool     `json:"-"`
 }
 type Journal struct {
 	mu                   sync.Mutex
@@ -105,12 +114,8 @@ func OpenJournal(w *blackbox.Writer) (*Journal, error) {
 		if e.Phase != "IN_PROGRESS" && e.Phase != "COMMITTED" && e.Phase != "REJECTED" && e.Phase != "OUTCOME_UNKNOWN" {
 			return errors.New("unknown core receipt phase")
 		}
-		if e.ResolvedBy != "" {
-			proof, ok := j.entries[e.ResolvedBy]
-			var response pb.CancelPlanResponse
-			if !ok || proof.Kind != "CANCEL" || proof.Phase != "COMMITTED" || proof.Robot != e.Robot || proof.Plan != e.Plan || (e.Kind == "REPORT" && proof.Chain != e.Chain) || proto.Unmarshal(proof.Response, &response) != nil || !response.Cancelled {
-				return errors.New("invalid withdrawal resolution")
-			}
+		if err := CheckRelease(e, j.entries); err != nil {
+			return err
 		}
 		e.Recovered = true
 		j.put(e)
@@ -122,10 +127,10 @@ func OpenJournal(w *blackbox.Writer) (*Journal, error) {
 	}
 	return j, nil
 }
-func (j *Journal) append(e Entry) error {
+func (j *Journal) append(e *Entry) error {
 	e.Version = 1
 	e.AtMS = time.Now().UnixMilli()
-	b, err := json.Marshal(e)
+	b, err := json.Marshal(*e)
 	if err != nil {
 		return err
 	}
@@ -178,7 +183,7 @@ func (j *Journal) Begin(e Entry) (Entry, bool, error) {
 	e.Version = 1
 	e.Phase = "IN_PROGRESS"
 	e.Recovered = false
-	if err := j.append(e); err != nil {
+	if err := j.append(&e); err != nil {
 		e.Phase = "OUTCOME_UNKNOWN"
 		e.Recovered = true
 		j.put(clone(e))
@@ -194,7 +199,10 @@ func (j *Journal) Finish(e Entry, phase string, response []byte) (Entry, error) 
 		return Entry{}, j.persistenceErr
 	}
 	old, ok := j.entries[e.Key]
-	if !ok || old.Phase != "IN_PROGRESS" || !bytes.Equal(old.Digest, e.Digest) {
+	// A cancel whose outcome is unknown may be repeated and finished, also when another cancel has released it;
+	// nothing else may (its effect could double).
+	open := old.Phase == "IN_PROGRESS" || (old.Kind == "CANCEL" && old.Unfinished())
+	if !ok || !open || !bytes.Equal(old.Digest, e.Digest) {
 		return Entry{}, ErrConflict
 	}
 	old.Chain = e.Chain
@@ -202,12 +210,13 @@ func (j *Journal) Finish(e Entry, phase string, response []byte) (Entry, error) 
 	if len(response) > MaxCanonicalBytes {
 		return Entry{}, errors.New("receipt too large")
 	}
+	e.ResolvedBy, e.EndedBy = "", "" // a released cancel that is finished now has its own result
 	e.Phase = phase
 	e.Response = append([]byte(nil), response...)
 	if phase != "COMMITTED" && phase != "REJECTED" && phase != "OUTCOME_UNKNOWN" {
 		return Entry{}, errors.New("invalid terminal phase")
 	}
-	if err := j.append(e); err != nil {
+	if err := j.append(&e); err != nil {
 		old.Phase = "OUTCOME_UNKNOWN"
 		j.put(old)
 		return Entry{}, err
@@ -225,8 +234,17 @@ func (j *Journal) Lookup(scope, plan, kind, id string) (Entry, bool) {
 	}
 	return Entry{}, false
 }
+
+// Record returns the operation with this Key. Lookup finds by plan and operation id, and two robots can have a cancel
+// with the same ones; whoever has locked the robot of a record reads that record again with Record.
+func (j *Journal) Record(key string) (Entry, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	e, ok := j.entries[key]
+	return clone(e), ok
+}
 func isBlocking(e Entry) bool {
-	return e.ResolvedBy == "" && (e.Kind == "SUBMIT" || e.Critical) && (e.Phase == "IN_PROGRESS" || e.Phase == "OUTCOME_UNKNOWN")
+	return !e.Released() && (e.Kind == "SUBMIT" || e.Critical) && (e.Phase == "IN_PROGRESS" || e.Phase == "OUTCOME_UNKNOWN")
 }
 
 // Called under the journal mutex (or during single-threaded startup).
@@ -256,37 +274,197 @@ func (j *Journal) BlockedExcept(robot, except string) bool {
 	}
 	return n > 0
 }
+
+// Fault is the write failure after which the journal takes no record until the Issuer is started again.
+func (j *Journal) Fault() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.persistenceErr
+}
+
+// SubmissionUnfinished: the robot's submission of the plan has no result, and no cancel found the plan ended.
+func (j *Journal) SubmissionUnfinished(robot, plan string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, e := range j.entries {
+		if e.Kind == "SUBMIT" && e.Robot == robot && e.Plan == plan && e.Unfinished() && e.EndedBy == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// PlanOnOtherRobot: the journal holds an operation of another robot under this plan id.
+func (j *Journal) PlanOnOtherRobot(robot, plan string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, e := range j.entries {
+		if e.Plan == plan && e.Robot != robot {
+			return true
+		}
+	}
+	return false
+}
+
+// Unresolved lists the operations that hold the robot, oldest first.
+func (j *Journal) Unresolved(robot string) []Entry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []Entry
+	if j.blocked[robot] == 0 {
+		return out
+	}
+	for _, e := range j.entries {
+		if e.Robot == robot && isBlocking(e) {
+			out = append(out, clone(e))
+		}
+	}
+	oldestFirst(out)
+	return out
+}
+
+// Submission returns the submission the journal holds for this operation or this plan of the robot.
+func (j *Journal) Submission(scope, robot, plan, id string) (Entry, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if e, ok := j.entries[Key(scope, robot, "SUBMIT", id)]; ok {
+		return clone(e), true
+	}
+	for _, e := range j.entries {
+		if e.Kind == "SUBMIT" && e.Robot == robot && e.Plan == plan {
+			return clone(e), true
+		}
+	}
+	return Entry{}, false
+}
 func (e Entry) Reference() string { return fmt.Sprintf("core-comm:v1:%s", e.Key) }
 
-// ResolveWithdrawn clears only the *admission hold* of an uncertain submission.
-// It never labels the original request a success or permits its replay. The
-// proof is a durable, authorized cancellation receipt of the same robot/plan.
+// Released says whether a cancel has released the operation. Its outcome stays unknown.
+func (e Entry) Released() bool { return e.ResolvedBy != "" || e.EndedBy != "" }
+
+// ReleasedBy is the Key of the cancel that released the operation, "" when none has.
+func (e Entry) ReleasedBy() string {
+	if e.ResolvedBy != "" {
+		return e.ResolvedBy
+	}
+	return e.EndedBy
+}
+
+// WithoutPlan: a report that arrived when its robot had no plan. No cancel of a plan of its own can release it.
+func (e Entry) WithoutPlan() bool { return e.Kind == "REPORT" && e.Plan == "" && e.Chain == "" }
+
+// Unfinished: begun, and no result known. A released operation stays so.
+func (e Entry) Unfinished() bool { return e.Phase == "IN_PROGRESS" || e.Phase == "OUTCOME_UNKNOWN" }
+
+// CheckRelease verifies the proof of a released entry against the entries read before it. A journal in which it
+// fails was not written by an Issuer.
+func CheckRelease(e Entry, entries map[string]Entry) error {
+	if !e.Released() {
+		return nil
+	}
+	bad := errors.New("invalid withdrawal resolution")
+	proof, ok := entries[e.ReleasedBy()]
+	var response pb.CancelPlanResponse
+	if !ok || (e.ResolvedBy != "" && e.EndedBy != "") || e.Phase != "OUTCOME_UNKNOWN" || proof.Kind != "CANCEL" || proof.Phase != "COMMITTED" ||
+		proof.Robot != e.Robot || proto.Unmarshal(proof.Response, &response) != nil {
+		return bad
+	}
+	if e.EndedBy != "" && (e.WithoutPlan() || (e.byList() && proof.Plan != e.Plan)) {
+		for _, s := range entries {
+			if s.refusedFor(e.Key) && s.Robot == e.Robot && s.Plan == proof.Plan {
+				return nil
+			}
+		}
+		return bad
+	}
+	if proof.Plan != e.Plan || (e.Kind == "REPORT" && proof.Chain != e.Chain) || response.Cancelled != (e.ResolvedBy != "") {
+		return bad
+	}
+	return nil
+}
+
+// byList: released by the cancel of the refused plan that lists it (RefusedFor), not by a cancel of its own plan: a
+// report without a plan, or a refused plan kept earlier whose id another robot has come to use.
+func (e Entry) byList() bool { return e.WithoutPlan() || len(e.RefusedFor) > 0 }
+
+func (e Entry) refusedFor(key string) bool {
+	if e.Kind != "SUBMIT" {
+		return false
+	}
+	for _, k := range e.RefusedFor {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveWithdrawn is Release for a cancel that ended its plan.
 func (j *Journal) ResolveWithdrawn(cancel Entry) error {
+	_, err := j.Release(cancel, false)
+	return err
+}
+
+// Release clears the *admission hold* of the operations of the cancelled plan that have no outcome, and of the reports
+// without a plan that the plan was refused for. It never labels an operation a success or permits its replay. The
+// proof is a durable, authorized cancel of the same robot and plan: one that ended the plan, or, with planEnded, one
+// that found the plan ended (the caller has looked). It returns what it released, oldest first.
+func (j *Journal) Release(cancel Entry, planEnded bool) ([]Entry, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.persistenceErr != nil {
-		return j.persistenceErr
+		return nil, j.persistenceErr
 	}
 	proof, ok := j.entries[cancel.Key]
 	if !ok || proof.Kind != "CANCEL" || proof.Phase != "COMMITTED" {
-		return errors.New("durable cancellation proof required")
+		return nil, errors.New("durable cancellation proof required")
 	}
 	var result pb.CancelPlanResponse
-	if proto.Unmarshal(proof.Response, &result) != nil || !result.Cancelled {
-		return errors.New("cancellation effect not confirmed")
+	if proto.Unmarshal(proof.Response, &result) != nil || (!result.Cancelled && !planEnded) {
+		return nil, errors.New("cancellation effect not confirmed")
 	}
+	listed := map[string]bool{}
 	for _, e := range j.entries {
-		if (e.Kind != "SUBMIT" && !(e.Kind == "REPORT" && e.Critical && e.Chain == proof.Chain)) || e.Robot != proof.Robot || e.Plan != proof.Plan || e.ResolvedBy != "" || (e.Phase != "IN_PROGRESS" && e.Phase != "OUTCOME_UNKNOWN") {
+		if e.Kind == "SUBMIT" && e.Robot == proof.Robot && e.Plan == proof.Plan {
+			for _, k := range e.RefusedFor {
+				listed[k] = true
+			}
+		}
+	}
+	var out []Entry
+	for _, e := range j.entries {
+		if e.Robot != proof.Robot || e.Released() || !e.Unfinished() {
 			continue
 		}
-		e.Phase = "OUTCOME_UNKNOWN"
-		e.ResolvedBy = proof.Key
-		if err := j.append(e); err != nil {
-			return err
+		switch {
+		case e.byList() && listed[e.Key]:
+			e.EndedBy = proof.Key
+		case e.Plan != proof.Plan || (e.Kind == "REPORT" && (!e.Critical || e.Chain != proof.Chain)):
+			continue
+		case result.Cancelled:
+			e.ResolvedBy = proof.Key
+		default:
+			e.EndedBy = proof.Key
 		}
-		j.put(e)
+		out = append(out, e)
 	}
-	return nil
+	oldestFirst(out)
+	for i := range out {
+		out[i].Phase = "OUTCOME_UNKNOWN"
+		if err := j.append(&out[i]); err != nil {
+			return out[:i], err
+		}
+		j.put(out[i])
+	}
+	return out, nil
+}
+func oldestFirst(es []Entry) {
+	sort.Slice(es, func(a, b int) bool {
+		if es[a].AtMS != es[b].AtMS {
+			return es[a].AtMS < es[b].AtMS
+		}
+		return es[a].Key < es[b].Key
+	})
 }
 
 func (j *Journal) UncertainPlan(plan string) (Entry, bool) {
@@ -299,3 +477,6 @@ func (j *Journal) UncertainPlan(plan string) (Entry, bool) {
 	}
 	return Entry{}, false
 }
+
+// Blocking says whether the operation holds its robot.
+func (e Entry) Blocking() bool { return isBlocking(e) }

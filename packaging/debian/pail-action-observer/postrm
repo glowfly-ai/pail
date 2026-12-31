@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# purge deletes the observer's own folder. The configuration in /etc/pail-oem is the robot maker's and stays; the user
+# pail-observe is kept (Debian practice).
+set -e
+if [ "$1" = purge ]; then
+    rm -rf /etc/pail-observe
+fi
+if { [ "$1" = remove ] || [ "$1" = purge ]; } && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+exit 0

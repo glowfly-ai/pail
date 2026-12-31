@@ -175,6 +175,9 @@ func runInstall(o *installOptions, stdout, stderr io.Writer) int {
 	}
 	etc, staging, keyring := s.at("/etc/pail"), s.at("/etc/pail.staging"), s.at("/var/lib/pail/keyring")
 	t := &tracker{}
+	// the mode of the installation this run replaces, read before anything is exchanged (to-do row 130)
+	_, placedErr := os.Lstat(filepath.Join(etc, "policy.yaml"))
+	wasPlaced, wasObserve := placedErr == nil, policyObserve(filepath.Join(etc, "policy.yaml"))
 
 	// copy, then check the copied bytes; only the installing user can change the copy (safeParent, copyDir makes 0700)
 	if err := safeParent(filepath.Dir(staging), "/etc"); err != nil {
@@ -229,7 +232,18 @@ func runInstall(o *installOptions, stdout, stderr io.Writer) int {
 	if len(ok.enclaves) > 0 {
 		fmt.Fprintf(stdout, "not placed (other ROS nodes' enclaves; see `pail-setup export-enclaves`): %s\n", strings.Join(ok.enclaves, ", "))
 	}
+	if wasPlaced && wasObserve != ok.observe {
+		fmt.Fprintf(stdout, "MODE CHANGE: %s -> %s\n", modeName(wasObserve), modeName(ok.observe))
+	}
 	fmt.Fprintf(stdout, "installed: robot %s, class %s, keyring bundle version %d\n", ok.robot, ok.class, ok.bundle.BundleVersion)
+	if ok.observe {
+		fmt.Fprintln(stdout, "mode: observe — THIS ROBOT DOES NOT GATE COMMANDS (gate_mode: observe in /etc/pail/policy.yaml)")
+	} else {
+		fmt.Fprintln(stdout, "mode: enforce")
+	}
+	if names := splitNames(o.commandReaders); len(names) > 0 {
+		fmt.Fprintf(stdout, "command readers allowed besides the gate: %s (they receive the commands unfiltered)\n", strings.Join(names, ", "))
+	}
 	if o.noStart || (s.root != "" && o.testJournal == "") {
 		v8, t8 := clockCheck(s) // the start is not checked here, the clock still is
 		fmt.Fprintf(stdout, "CK-8 %s %s\n", v8, t8)
@@ -367,15 +381,20 @@ func envFiles(o *installOptions, ok *checked) map[string]string {
 	default:
 		ros = append(ros, "FASTRTPS_DEFAULT_PROFILES_FILE=/etc/pail/dds_profile.xml")
 	}
+	gateNote := []string{}
+	if names := splitNames(o.commandReaders); len(names) > 0 {
+		gateNote = append(gateNote, readersNote+strings.Join(names, ","))
+	}
 	return map[string]string{
 		"ros.env": lines(ros...),
-		"gate.env": lines("PAIL_PROFILE=production", "PAIL_ROBOT_ID="+r, "PAIL_ROBOT_CLASS="+ok.class, "PAIL_TOKEN_PROVIDER_MODE=grpc",
+		"gate.env": lines(append(gateNote, "PAIL_PROFILE=production", "PAIL_ROBOT_ID="+r, "PAIL_ROBOT_CLASS="+ok.class, "PAIL_TOKEN_PROVIDER_MODE=grpc",
 			"PAIL_TOKEN_SERVICE_ADDR=127.0.0.1:50051", "PAIL_GRPC_TLS=on", "PAIL_GRPC_CA="+certs+"ca.crt",
 			"PAIL_GRPC_CERT="+certs+r+"/client.crt", "PAIL_GRPC_KEY="+certs+r+"/client.key", "PAIL_KEYRING_MODE=bundle",
 			"PAIL_ROOT_PUBKEY_FILE=/etc/pail/keys/root_pub.b64", "PAIL_KEYRING_BUNDLE="+bundle, "PAIL_KEYRING_STATE="+state,
-			"PAIL_KEYRING_MAX_LIFETIME_SEC="+strconv.FormatInt(o.maxLifetime, 10), "PAIL_POLICY_FILE=/etc/pail/policy.yaml"),
+			"PAIL_KEYRING_MAX_LIFETIME_SEC="+strconv.FormatInt(o.maxLifetime, 10), "PAIL_POLICY_FILE=/etc/pail/policy.yaml")...),
 		// the bridge judges the same wall-clock floor as the gate before its participant exists
-		"bridge.env": lines("PAIL_PROFILE=production", "PAIL_ROBOT_ID="+r, "PAIL_KEYRING_STATE="+state),
+		// and reads the gate's policy file: it stands down when that file says gate_mode: observe (to-do row 130)
+		"bridge.env": lines("PAIL_PROFILE=production", "PAIL_ROBOT_ID="+r, "PAIL_KEYRING_STATE="+state, "PAIL_POLICY_FILE=/etc/pail/policy.yaml"),
 		"agent.env": lines("PAIL_PROFILE=production", "PAIL_ROBOT_ID="+r, "PAIL_CLOUD_ADDR="+o.issuer, "PAIL_GRPC_TLS=on",
 			"PAIL_NORTHBOUND_PORT=50051", "PAIL_NORTHBOUND_ADDR=127.0.0.1", "PAIL_BURST_ADDR=127.0.0.1:46000", "PAIL_TOKEN_MIRROR_MS=200",
 			"PAIL_GRPC_UDS_PATH=/run/pail/agent.sock", "PAIL_GRPC_CA="+certs+"ca.crt",
@@ -598,7 +617,7 @@ func deploy(s *system, o *installOptions, ok *checked, etc, staging string, t *t
 		if err := s.systemctl("start", "pail.target"); err != nil {
 			return rollback(8, err)
 		}
-		if err := waitStarted(s, o, since); err != nil {
+		if err := waitStarted(s, o, since, ok.observe); err != nil {
 			return rollback(8, err)
 		}
 	}
@@ -653,9 +672,11 @@ func stopAll(s *system) error {
 // startTimeout is how long step 8 waits for the gate to report ready.
 const startTimeout = 45 * time.Second
 
-// waitStarted checks that the start held: the gate logged PAIL_GATE_READY after since, and the three services are
-// still active a moment later. `systemctl start pail.target` alone returns before a service of Type=simple can fail.
-func waitStarted(s *system, o *installOptions, since time.Time) error {
+// waitStarted checks that the start held: the gate logged PAIL_GATE_READY after since, and the services that run in
+// this mode are still active a moment later (in observe the bridge stands down with status 0 and is not waited for;
+// `check`, which runs next, fails CK-2 if it runs there). `systemctl start pail.target` alone returns before a service
+// of Type=simple can fail.
+func waitStarted(s *system, o *installOptions, since time.Time, observe bool) error {
 	if s.root != "" {
 		if o.testStartFails != "" {
 			return fmt.Errorf("not active after the start: %s", o.testStartFails)
@@ -686,7 +707,7 @@ func waitStarted(s *system, o *installOptions, since time.Time) error {
 	}
 	time.Sleep(2 * time.Second) // a service that dies right after the gate is ready
 	var down []string
-	for _, unit := range stopOrder {
+	for _, unit := range unitsThatRun(observe) {
 		if !serviceActive(unit) {
 			down = append(down, unit)
 		}

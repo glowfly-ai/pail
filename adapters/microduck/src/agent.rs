@@ -311,10 +311,36 @@ impl Agent {
     }
 }
 
-async fn self_measurement() -> Result<Vec<u8>, String> {
+/// How much of the program file is read and hashed at a time.
+const MEASURE_CHUNK: usize = 64 * 1024;
+
+/// SHA-256 of everything `r` gives, read and hashed one piece at a time: what is read is never in
+/// memory whole.
+fn sha256_of_reader<R: Read>(mut r: R) -> std::io::Result<Vec<u8>> {
     use sha2::{Digest, Sha256};
-    let bytes = tokio::fs::read("/proc/self/exe").await.map_err(|e| e.to_string())?;
-    Ok(Sha256::digest(&bytes).to_vec())
+    let mut hash = Sha256::new();
+    let mut piece = vec![0u8; MEASURE_CHUNK];
+    loop {
+        match r.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&piece[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hash.finalize().to_vec())
+}
+
+/// SHA-256 of our own executable. Runs on the blocking pool, as the whole-file read (`tokio::fs::read`) did; a
+/// blocking task that did not finish reads as it did there.
+async fn self_measurement() -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(|| {
+        let exe = std::fs::File::open("/proc/self/exe")?;
+        sha256_of_reader(exe)
+    })
+    .await
+    .map_err(|_| "background task failed".to_string())?
+    .map_err(|e| e.to_string())
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -339,5 +365,142 @@ mod execution_tests {
         assert!(execution_ack(&meta,&id));
         meta.append("pail-execution-instance",id.clone());
         assert!(!execution_ack(&meta,&id));
+    }
+}
+
+/// Tests T-SM-A1: the adapter hashes its own program file in pieces. The value is the SHA-256 of the bytes (the
+/// one-call hash of the same bytes, and the FIPS 180-4 example values); the memory it takes does not grow with the file.
+#[cfg(test)]
+mod measure_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::io;
+
+    // Memory held by the thread that runs a test: every allocation of this test binary is counted for its thread.
+    struct Counting;
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+    fn note(delta: isize) {
+        let _ = LIVE.try_with(|live| {
+            live.set(live.get() + delta);
+            let _ = PEAK.try_with(|peak| if live.get() > peak.get() { peak.set(live.get()) });
+        });
+    }
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(l) };
+            if !p.is_null() { note(l.size() as isize); }
+            p
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            unsafe { System.dealloc(p, l) };
+            note(-(l.size() as isize));
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, new_size: usize) -> *mut u8 {
+            let q = unsafe { System.realloc(p, l, new_size) };
+            if !q.is_null() { note(new_size as isize - l.size() as isize); }
+            q
+        }
+    }
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    fn pattern(i: usize) -> u8 { (i.wrapping_mul(131).wrapping_add((i >> 7).wrapping_mul(17)).wrapping_add(3) & 0xff) as u8 }
+    fn pattern_bytes(n: usize) -> Vec<u8> { (0..n).map(pattern).collect() }
+
+    #[test]
+    fn a1_pieces_equal_one_call() {
+        let c = MEASURE_CHUNK;
+        assert_eq!(c, 64 * 1024);
+        for n in [0, 1, c - 1, c, c + 1, 2 * c, 3 * c + 7] {
+            let bytes = pattern_bytes(n);
+            assert_eq!(sha256_of_reader(&bytes[..]).unwrap(), Sha256::digest(&bytes).to_vec(), "{n} bytes");
+        }
+    }
+
+    #[test]
+    fn a1_fips_180_4_examples() {
+        assert_eq!(hex(&sha256_of_reader(&b"abc"[..]).unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let million = vec![b'a'; 1_000_000];
+        assert_eq!(hex(&sha256_of_reader(&million[..]).unwrap()), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        // no bytes: the hash of no bytes, as before (the adapter sends what the file gives)
+        assert_eq!(hex(&sha256_of_reader(io::empty()).unwrap()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+
+    /// Gives one byte per call, and "interrupted" once on the way.
+    struct Trickle { data: Vec<u8>, pos: usize, interrupted: bool }
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos == 3 && !self.interrupted {
+                self.interrupted = true;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            if self.pos == self.data.len() || buf.is_empty() { return Ok(0); }
+            buf[0] = self.data[self.pos];
+            self.pos += 1;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a1_short_reads_and_an_interrupted_read_give_the_same_value() {
+        let bytes = pattern_bytes(1000);
+        let r = Trickle { data: bytes.clone(), pos: 0, interrupted: false };
+        assert_eq!(sha256_of_reader(r).unwrap(), Sha256::digest(&bytes).to_vec());
+    }
+
+    /// Fails after ten bytes.
+    struct Breaks(usize);
+    impl Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 >= 10 { return Err(io::Error::other("the disk went away")); }
+            buf[0] = 7;
+            self.0 += 1;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a1_a_read_error_is_returned_not_hashed() {
+        let e = sha256_of_reader(Breaks(0)).unwrap_err();
+        assert_eq!(e.to_string(), "the disk went away");
+    }
+
+    /// 16 MiB that exist nowhere: made as they are read. Remembers the largest piece it was asked for.
+    struct Made { left: usize, at: usize, largest: usize }
+    impl Read for Made {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            let n = buf.len().min(self.left);
+            for (k, b) in buf[..n].iter_mut().enumerate() { *b = pattern(self.at + k); }
+            self.at += n;
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a1_the_memory_taken_does_not_grow_with_the_file() {
+        let size = 16 * 1024 * 1024;
+        let mut made = Made { left: size, at: 0, largest: 0 };
+        let start = LIVE.with(|l| l.get());
+        PEAK.with(|p| p.set(start));
+        let digest = sha256_of_reader(&mut made).unwrap();
+        let held = PEAK.with(|p| p.get()) - start;
+        assert_eq!((made.left, made.at, digest.len()), (0, size, 32));
+        assert!(made.largest <= MEASURE_CHUNK, "asked for {} bytes at once", made.largest);
+        assert!(held <= 2 * MEASURE_CHUNK as isize, "held {held} bytes for a {size}-byte stream");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a1_the_measurement_is_the_hash_of_the_running_program_file() {
+        let whole = std::fs::read("/proc/self/exe").unwrap();
+        assert!(whole.len() > 100_000);
+        assert_eq!(self_measurement().await.unwrap(), Sha256::digest(&whole).to_vec());
     }
 }

@@ -14,10 +14,13 @@ import (
 	tp "github.com/glowfly/pail/services/proto/tokenv1"
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,9 +41,11 @@ type coreOutbox struct {
 	stop                 chan struct{}
 	maxBytes             int64
 	fault                error
+	stopping             atomic.Int32 // fatal reports on the live path; completions step aside meanwhile
 	onAck                func(*tp.ReportDecisionRequest)
-	cohort               *cohortGuard // C1 cohort mismatch classification of delivery errors (P36-M1); nil-safe
-	lastDeliverLog       time.Time    // the replay loop's delivery failures are logged at most every 30 s
+	onRefused            func(*tp.ReportDecisionRequest) // refused for good: off the resend list, never an applied effect
+	cohort               *cohortGuard                    // C1 cohort mismatch classification of delivery errors (P36-M1); nil-safe
+	lastDeliverLog       time.Time                       // the replay loop's delivery failures are logged at most every 30 s
 }
 
 // pendingCount is the number of critical reports still awaiting an Issuer receipt.
@@ -211,12 +216,29 @@ func (o *coreOutbox) save(r *tp.ReportDecisionRequest) error {
 	return atomicCoreFile(path, b)
 }
 func (o *coreOutbox) deliver(ctx context.Context, r *tp.ReportDecisionRequest) (*tp.ReportDecisionResponse, error) {
+	return o.sendOne(ctx, r, false)
+}
+
+// resend is deliver for a report taken from a list read earlier: when its file is gone by the time the send slot is
+// free, the other sender has its answer, and nil, nil is returned.
+func (o *coreOutbox) resend(ctx context.Context, r *tp.ReportDecisionRequest) (*tp.ReportDecisionResponse, error) {
+	return o.sendOne(ctx, r, true)
+}
+func (o *coreOutbox) sendOne(ctx context.Context, r *tp.ReportDecisionRequest, onlyWaiting bool) (*tp.ReportDecisionResponse, error) {
 	select {
 	case o.send <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	defer func() { <-o.send }()
+	if !r.Fatal && o.stopping.Load() > 0 {
+		return nil, errStopFirst
+	}
+	if onlyWaiting {
+		if _, e := os.Lstat(o.path(r)); os.IsNotExist(e) {
+			return nil, nil
+		}
+	}
 	response, err := o.c.ReportDecision(ctx, r)
 	if err != nil {
 		return response, err
@@ -247,11 +269,93 @@ func (o *coreOutbox) deliver(ctx context.Context, r *tp.ReportDecisionRequest) (
 		return response, e
 	}
 	callback := o.onAck
+	if err != nil {
+		callback = o.onRefused
+	}
 	o.mu.Unlock()
-	if err == nil && callback != nil {
+	if callback != nil {
 		callback(r)
 	}
 	return response, err
+}
+
+// waiting returns the reports still awaiting an Issuer receipt in the order they must leave (0.2.11, list row 147):
+// fatal reports first, then by arrival. The Issuer refuses a step completion behind the last one it accepted, so
+// completions have to reach it in step order; the file names are hashes and say nothing about it. Arrival is
+// agent_seq within one run of the agent, which no clock step changes; runs go by the earliest decision time in them.
+// Unreadable records are left out and returned as the error.
+func (o *coreOutbox) waiting() ([]*tp.ReportDecisionRequest, error) {
+	files, fault := os.ReadDir(o.dir)
+	if fault != nil {
+		return nil, fault
+	}
+	var out []*tp.ReportDecisionRequest // in file name order, which the stable sort keeps between equals
+	began := map[string]int64{}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".pending") {
+			continue
+		}
+		r, e := o.read(filepath.Join(o.dir, f.Name()))
+		if os.IsNotExist(e) {
+			continue // delivered meanwhile
+		}
+		if e != nil {
+			fault = e
+			continue
+		}
+		out = append(out, r)
+		if t, ok := began[r.AgentRunId]; !ok || r.DecidedUnixMs < t {
+			began[r.AgentRunId] = r.DecidedUnixMs
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Fatal != b.Fatal {
+			return a.Fatal
+		}
+		if a.AgentRunId != b.AgentRunId {
+			if x, y := began[a.AgentRunId], began[b.AgentRunId]; x != y {
+				return x < y
+			}
+			return a.AgentRunId < b.AgentRunId
+		}
+		return a.AgentSeq < b.AgentSeq
+	})
+	return out, fault
+}
+
+// errStopFirst: a completion was not sent because a fatal report is waiting to go.
+var errStopFirst = errors.New("a fatal report goes first")
+
+// settledDelivery says whether the reports behind this one may go: it was confirmed, it was refused for good, or
+// the Issuer's answer is about the report itself and would be the same next time.
+func settledDelivery(e error) bool {
+	if e == nil || errors.Is(e, corecomm.ErrTerminalRejected) {
+		return true
+	}
+	c := status.Code(e) // not corecomm.ReportOutcomeUnknown: see there
+	return c == codes.InvalidArgument || c == codes.AlreadyExists
+}
+
+// deliverBehind sends the completions of r's chain that arrived before r, then r itself. When one of them gets no
+// answer r is not sent: its error is returned, r stays in the outbox and the replay loop goes on from there.
+func (o *coreOutbox) deliverBehind(ctx context.Context, r *tp.ReportDecisionRequest) (*tp.ReportDecisionResponse, error) {
+	queued, e := o.waiting()
+	if e != nil {
+		log.Printf("robot-agent: critical outbox: %v", e) // the replay loop raises the fault; what can be read goes
+	}
+	for _, x := range queued {
+		if x.ReportId == r.ReportId {
+			break
+		}
+		if !x.StepComplete || x.ChainId != r.ChainId {
+			continue
+		}
+		if _, e := o.resend(ctx, x); !settledDelivery(e) {
+			return nil, e
+		}
+	}
+	return o.deliver(ctx, r)
 }
 func (o *coreOutbox) close() {
 	o.stopOnce.Do(func() { close(o.stop) })
@@ -269,35 +373,28 @@ func (o *coreOutbox) run() {
 			return
 		case <-timer.C:
 		}
-		files, e := os.ReadDir(o.dir)
+		queued, e := o.waiting()
 		if e != nil {
 			o.mu.Lock()
 			o.fault = e
 			o.mu.Unlock()
-			continue
 		}
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".pending") {
-				continue
-			}
-			r, e := o.read(filepath.Join(o.dir, f.Name()))
-			if os.IsNotExist(e) {
-				continue
-			}
-			if e != nil {
-				o.mu.Lock()
-				o.fault = e
-				o.mu.Unlock()
+		held := map[string]bool{} // chains with a completion that got no answer in this pass: the later ones wait
+		for _, r := range queued {
+			if r.StepComplete && held[r.ChainId] {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_, e = o.deliver(ctx, r)
+			_, e = o.resend(ctx, r)
 			cancel()
+			if r.StepComplete && !settledDelivery(e) {
+				held[r.ChainId] = true
+			}
 			// P36-M1: this loop used to discard every delivery result, so a critical report that the Issuer could
 			// not receive was retried every 250 ms in silence until the outbox filled. A cohort mismatch enters the
 			// guard's hold (not this outbox's fault: the hold clears itself when the Issuer answers v1 again); any
 			// other repeated failure is logged at most every 30 s.
-			if e != nil && !errors.Is(e, corecomm.ErrTerminalRejected) && !o.cohort.rpcError(e) {
+			if e != nil && !errors.Is(e, corecomm.ErrTerminalRejected) && !errors.Is(e, errStopFirst) && !o.cohort.rpcError(e) {
 				o.mu.Lock()
 				due := time.Since(o.lastDeliverLog) >= cohortWarnEvery
 				if due {
@@ -306,6 +403,9 @@ func (o *coreOutbox) run() {
 				o.mu.Unlock()
 				if due {
 					log.Printf("robot-agent: critical report %s not confirmed by the Issuer: %v — retrying from the outbox (%d pending)", r.ReportId, e, o.pendingCount())
+					if status.Convert(e).Message() == corecomm.ReportOutcomeUnknown {
+						log.Printf("robot-agent: the later steps of chain=%s wait behind report %s until an operator cancels the plan (CancelPlan)", r.ChainId, r.ReportId)
+					}
 				}
 			}
 			select {
@@ -361,8 +461,18 @@ func (p *tokenProxy) reportCoreDecision(ctx context.Context, req *tp.ReportDecis
 		return &tp.ReportDecisionResponse{Accepted: true, Receipt: &tp.ReportReceipt{ContractVersion: 1, ReportId: req.ReportId, ReportDigest: h, RobotId: req.RobotId, ReceiverInstanceId: p.f.core.instance, Storage: tp.StorageLevel_LOCAL_BUFFERED, Effect: tp.EffectStatus_NOT_APPLICABLE, EffectScope: tp.EffectScope_SCOPE_NONE, Disposition: tp.ReceiptDisposition_NEW}}, nil
 	}
 	o := p.f.core
+	if req.Fatal {
+		// A stop waits for the one delivery already on its way, not for the completions behind it.
+		o.stopping.Add(1)
+		defer o.stopping.Add(-1)
+	}
 	o.mu.Lock()
 	o.onAck = func(r *tp.ReportDecisionRequest) {
+		if r.StepComplete {
+			p.m.forwarded(r)
+		}
+	}
+	o.onRefused = func(r *tp.ReportDecisionRequest) {
 		if r.StepComplete {
 			p.m.forwarded(r)
 		}
@@ -427,7 +537,11 @@ func (p *tokenProxy) reportCoreDecision(ctx context.Context, req *tp.ReportDecis
 		call, cancel = context.WithTimeout(context.WithoutCancel(ctx), fatalForwardTimeout)
 	}
 	defer cancel()
-	response, e := o.deliver(call, req)
+	send := o.deliver
+	if req.StepComplete {
+		send = o.deliverBehind
+	}
+	response, e := send(call, req)
 	if e == nil || errors.Is(e, corecomm.ErrTerminalRejected) || (response != nil && corecomm.CheckReportACK(req, response, true) == nil) {
 		return response, nil
 	}
@@ -449,6 +563,9 @@ func (p *tokenProxy) reportCoreDecision(ctx context.Context, req *tp.ReportDecis
 // preview.35 fixed. Registered in spec/DURABLE_STORES.tsv.
 const quarantineMaxFiles = 4096
 const quarantineMaxBytes int64 = 16 << 20
+
+// errNoQuarantine: the queue is in memory, there is no folder to keep a refused report in.
+var errNoQuarantine = errors.New("rejection quarantine storage unavailable")
 
 // quarantineUsageLocked counts the retained rejections once per process (they survive restarts), then
 // maintains the counters. Caller holds q.mu.
@@ -472,7 +589,7 @@ func (q *reportQueue) quarantine(it queueItem, response *tp.ReportDecisionRespon
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.disk == nil {
-		return errors.New("rejection quarantine storage unavailable")
+		return errNoQuarantine
 	}
 	b, e := json.Marshal(struct {
 		Request  *tp.ReportDecisionRequest  `json:"request"`
@@ -502,13 +619,65 @@ func (q *reportQueue) quarantine(it queueItem, response *tp.ReportDecisionRespon
 		q.quarantineBytes += int64(len(b))
 	}
 	if it.isGap {
-		return errors.New("gap receipt cannot be quarantined as ordinary event")
+		return errors.New("gap receipt cannot be quarantined as ordinary event") // setAsideGap takes a gap summary
 	}
-	if _, e = q.disk.advance(); e != nil {
-		return e
-	}
+	_, _ = q.disk.advance() // the report is out of the queue also when the head could not be saved
+	q.disk.saveHeadInPlace()
+	q.attempted = false // this attempt is over: drain waits again
+	q.gapBehind = false // the report went, whatever the answer: the grown summary is next
 	q.ackLocked(it.req, false)
+	q.settledLocked()
 	return nil
+}
+
+// setAsideGap takes a gap summary the Issuer refused (0.2.11, list row 143): it is kept as rejected evidence beside
+// the report log, within the bound above, and the summary is cleared, so the queue goes on. Beyond the bound it is
+// counted and not kept; the queue goes on all the same. The log says which it was, once per summary.
+func (q *reportQueue) setAsideGap(it queueItem, response *tp.ReportDecisionResponse) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.gapsOut++
+	clear := q.gapIsSentLocked() // more drops meanwhile: the refusal is kept, the larger summary still goes out
+	kept := "not kept (no report log)"
+	if q.disk != nil {
+		b, e := json.Marshal(struct {
+			Request  *tp.ReportDecisionRequest  `json:"request"`
+			Response *tp.ReportDecisionResponse `json:"response"`
+		}{it.req, response})
+		files, size := q.quarantineUsageLocked()
+		switch {
+		case e != nil:
+			kept = "not kept (" + e.Error() + ")"
+		case files >= quarantineMaxFiles || size+int64(len(b)) > quarantineMaxBytes:
+			q.refusedNotRetained.Add(1)
+			kept = "not kept (the rejection quarantine is full)"
+		default:
+			hash := sha256.Sum256([]byte(it.req.ReportId + "\x00" + it.req.RobotId + "\x00" + it.req.Detail))
+			if e = atomicCoreFile(filepath.Join(q.disk.dir, "rejected-"+hex.EncodeToString(hash[:])+".json"), b); e != nil {
+				kept = "not kept (" + e.Error() + ")"
+			} else {
+				q.quarantineFiles++
+				q.quarantineBytes += int64(len(b))
+				kept = "kept as rejected"
+			}
+		}
+		if clear {
+			_ = q.disk.clearGap()
+		}
+	}
+	if clear {
+		q.gap = nil
+	} else {
+		q.gapBehind = true // grown while on its way: the larger summary goes after one queued report
+	}
+	q.attempted = false
+	if q.emptyLocked() {
+		q.degraded = false
+	}
+	q.refused.Add(1)
+	var dropped, first, last uint64
+	_, _ = fmt.Sscanf(it.req.Detail, "gap:dropped=%d;first_seq=%d;last_seq=%d;", &dropped, &first, &last)
+	log.Printf("robot-agent: report gap summary refused by the Issuer (dropped=%d first_seq=%d last_seq=%d): %s, queue continues", dropped, first, last, kept)
 }
 
 // C0 fatal handoff also requires a real sync, not merely the existence of a

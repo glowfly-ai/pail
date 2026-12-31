@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Glowfly Identity Systems Co.,Ltd
+# Creates the user and the folder and reloads the units. Enables nothing and starts nothing; on an upgrade a running
+# observer is restarted on the new program.
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers /usr/lib/sysusers.d/pail-action-observer.conf
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/pail-action-observer.conf
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if [ -n "$2" ]; then
+            systemctl try-restart pail-action-observer.service || echo "pail-action-observer: the observer did not restart; see: journalctl -u pail-action-observer" >&2
+        fi
+    fi
+fi
+exit 0

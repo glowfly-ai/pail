@@ -16,9 +16,19 @@ ML-DSA-65), which is experimental. No simulator rig and no TurtleBot3 rig of thi
 """
 
 BASE_IMAGES = {
-    'humble': 'ros:humble-ros-base@sha256:3a72f759499e2d5e858df326c164a3c88b37760a41db03543b48fe2399cb9e87',
-    'jazzy': 'ros:jazzy-ros-base@sha256:3f3a309d342b0f8a9212d195a416d5c50deb1716edc8bdfe5e134bcaa38d708c',
+    'humble': 'ros:humble-ros-base@sha256:c9216ad36f6d7c69994cb192df28f6d325766dc2e0851f0c2809f438d7e5c221',
+    'jazzy': 'ros:jazzy-ros-base@sha256:05f6c5c063d2ad54082a1871d384fbbd6156b22bde6ee83782c29d112d5558cb',
     'lyrical': 'ros:lyrical-ros-base@sha256:89d43402cd463f9fcbcac38412e502dcd65a3e77d77c693cd52a9a9020c07c9d',
+}
+# 0.2.11: the delivered gate image runs on ros-core (the build stage keeps ros-base). Each ros-core is the image its
+# ros-base above was built on: its layers are the first layers of the ros-base, per architecture of the role.
+# Same reference kinds as BASE_IMAGES: the
+# Humble index, the linux/amd64 manifest for Jazzy, the linux/arm64 manifest for Lyrical. The Humble and Jazzy bases
+# were moved to the 2026-12-17 pairs, because the earlier ros-base pins had no matching ros-core left on the registry.
+RUNTIME_BASE_IMAGES = {
+    'humble': 'ros:humble-ros-core@sha256:aac2b4215b5564fefc86da71cddfb2bb1486804777e0a532f2fec93a2978c0d6',
+    'jazzy': 'ros:jazzy-ros-core@sha256:214a73623ccd02131fda950aea12ea691a4486687fa5b745a96deed6f99ab40d',
+    'lyrical': 'ros:lyrical-ros-core@sha256:ba40db6a1701e7db1a2b5596b9fe921362e15e3c079aa3bc0c52991d2daf81e3',
 }
 # the package build (release/deb_build.py) runs on each architecture natively: Jazzy needs its linux/arm64 manifest
 # beside the linux/amd64 one above (the Humble reference is an index of both). The gate images keep BASE_IMAGES.

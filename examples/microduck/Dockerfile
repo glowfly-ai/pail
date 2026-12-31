@@ -17,7 +17,7 @@ RUN git init /upstream && cd /upstream && git remote add origin https://github.c
     && git fetch --depth 1 origin ${MICRODUCK_COMMIT} && git checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${MICRODUCK_COMMIT}"
 WORKDIR /upstream
-RUN cargo build --locked -p robotd -p robotctl
+RUN cargo build --locked --release -p robotd -p robotctl
 RUN cargo metadata --locked --filter-platform $(rustc -vV | sed -n 's/^host: //p') --format-version 1 > /metadata.json \
     && python3 /collect_cargo_licenses.py /metadata.json /licenses/cargo-upstream --packages robotd robotctl
 FROM build-base AS adapter-builder
@@ -35,7 +35,7 @@ COPY adapters/microduck/deploy/INSTALL.md /src/adapters/microduck/deploy/INSTALL
 ENV PAIL_GATE_LIB_DIR=/opt/pail_gate/lib LD_LIBRARY_PATH=/opt/pail_gate/lib
 WORKDIR /src/adapters/microduck
 RUN rustc --test build_paths.rs -o /tmp/test-build-paths && /tmp/test-build-paths \
-    && cargo build --locked --features libgate && cargo test --locked --features libgate
+    && cargo build --locked --release --features libgate && cargo test --locked --release --features libgate
 RUN cargo metadata --locked --features libgate --filter-platform $(rustc -vV | sed -n 's/^host: //p') --format-version 1 > /metadata.json \
     && python3 /collect_cargo_licenses.py /metadata.json /licenses/cargo-adapter --packages pail-duckd
 FROM ${GO_IMAGE} AS core-builder
@@ -46,14 +46,15 @@ RUN go mod download
 COPY cloud ./
 RUN test ! -d issuer
 ENV CGO_ENABLED=0
-RUN go build -trimpath -buildvcs=false -mod=readonly -tags pail_generated -o /out/pail_robot_agent ./cmd/pail_robot_agent \
-    && go build -trimpath -buildvcs=false -mod=readonly -tags pail_generated -o /out/blackbox_verify ./cmd/blackbox_verify \
-    && go build -trimpath -buildvcs=false -mod=readonly -tags pail_generated -o /out/pail_telemetryd ./cmd/pail_telemetryd \
-    && go build -trimpath -buildvcs=false -mod=readonly -tags pail_generated -o /out/submit_plan ./cmd/submit_plan \
-    && go build -trimpath -buildvcs=false -mod=readonly -tags pail_generated -o /out/get_active_token ./cmd/get_active_token \
-    && go build -trimpath -buildvcs=false -mod=readonly -o /out/pail-keyring-sign ./tools/pail-keyring-sign
+ARG PAIL_VERSION
+RUN go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w -X github.com/glowfly/pail/services/internal/buildinfo.Version=${PAIL_VERSION}" -tags pail_generated -o /out/pail_robot_agent ./cmd/pail_robot_agent \
+    && go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -tags pail_generated -o /out/blackbox_verify ./cmd/blackbox_verify \
+    && go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -tags pail_generated -o /out/pail_telemetryd ./cmd/pail_telemetryd \
+    && go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -tags pail_generated -o /out/submit_plan ./cmd/submit_plan \
+    && go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -tags pail_generated -o /out/get_active_token ./cmd/get_active_token \
+    && go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -o /out/pail-keyring-sign ./tools/pail-keyring-sign
 COPY examples/tb3/probe.go /src/cloud/tb3-probe.go
-RUN go build -trimpath -buildvcs=false -mod=readonly -o /out/tb3-probe /src/cloud/tb3-probe.go
+RUN go build -trimpath -buildvcs=false -mod=readonly -ldflags "-w" -o /out/tb3-probe /src/cloud/tb3-probe.go
 RUN go mod download all && mkdir -p /licenses/go && go list -m -mod=readonly -f '{{if not .Main}}{{.Path}} {{.Dir}}{{end}}' all | \
     while read name dir; do test -z "$name" && continue; mkdir -p "/licenses/go/$name"; \
     find "$dir" -maxdepth 1 -type f \( -iname '*license*' -o -iname 'notice*' -o -iname 'copying*' \) \
@@ -111,8 +112,8 @@ COPY --from=upstream-builder /licenses/ /opt/pail/licenses/
 # this image does not use; the build stage set the three entries aside with `cp -a` because a COPY of a wildcard
 # would turn the links into copies of the file.
 COPY --from=adapter-builder /opt/pail_gate/runtime-lib/ /opt/pail/lib/
-COPY --from=adapter-builder /src/adapters/microduck/target/debug/pail-duckd /usr/local/bin/
-COPY --from=upstream-builder /upstream/target/debug/robotd /upstream/target/debug/robotctl /usr/local/bin/
+COPY --from=adapter-builder /src/adapters/microduck/target/release/pail-duckd /usr/local/bin/
+COPY --from=upstream-builder /upstream/target/release/robotd /upstream/target/release/robotctl /usr/local/bin/
 COPY --from=upstream-builder /upstream/LICENSE /opt/pail/licenses/microduck-LICENSE
 COPY --from=upstream-builder /upstream/deploy/updater.toml /opt/pail/upstream/updater.toml
 ARG PAIL_VERSION

@@ -16,7 +16,7 @@ from pathlib import Path
 class ReadinessError(RuntimeError):
     pass
 
-def query(path, expected, deadline):
+def query(path, expected, deadline, arrangement='chain', command_readers=()):
     """Run on the robot, in the same host clock domain as the local UDS peer."""
     if not hasattr(socket, 'SO_PEERCRED'):
         raise ReadinessError('PEER_IDENTITY_UNAVAILABLE')
@@ -60,10 +60,45 @@ def query(path, expected, deadline):
         return out
     row=json.loads(buf,object_pairs_hook=unique)
     if row.get("process_start_ticks")!=start_ticks:raise ReadinessError("STATUS_PEER_GENERATION_MISMATCH")
-    validate(row,expected,nonce,before,time.monotonic_ns())
+    validate(row,expected,nonce,before,time.monotonic_ns(),arrangement,command_readers)
     return row
 
-def validate(row,expected,nonce,before,after):
+ARRANGEMENTS=('chain','tap')  # chain: gate -> bridge -> base (enforce). tap: the base reads the commands itself, the gate listens (observe).
+
+def same_node(a,b):
+    return a.get('node_name')==b.get('node_name') and a.get('node_namespace')==b.get('node_namespace')
+
+def check_mode_and_readers(row,io,expected,arrangement,command_readers):
+    """The gate's own word about its mode and about who subscribes the command topic, against what the operator
+    declared. A robot on which only a part of a mode switch was made is found here: a chain whose gate observes, a tap
+    whose gate enforces, a chain in which another program reads the commands beside the gate (the base reading them
+    unfiltered), a tap whose gate output has a listener (a bridge that should not be there)."""
+    try:mode=json.loads(row.get('resolved_settings_json','{}')).get('gate_mode')
+    except ValueError:mode=None
+    if mode not in ('enforce','observe'):raise ReadinessError('MODE_UNKNOWN')
+    if mode!={'chain':'enforce','tap':'observe'}[arrangement]:raise ReadinessError('MODE_MISMATCH')
+    if 'cmd_readers' not in io:raise ReadinessError('COMMAND_READERS_UNKNOWN')
+    listed=json.loads(io['cmd_readers'])
+    if listed.get('limited') is not False:raise ReadinessError('READINESS_LIMITED:cmd_readers')
+    own=expected.get('node')
+    if not isinstance(own,dict) or not own.get('node_name') or not own.get('node_namespace'):raise ReadinessError('GATE_NODE_UNDECLARED')
+    readers=listed.get('endpoints',[])
+    own_count=sum(1 for e in readers if same_node(e,own))
+    if own_count==0:raise ReadinessError('GATE_NOT_AMONG_COMMAND_READERS')
+    if own_count!=1:raise ReadinessError('GATE_NODE_NOT_UNIQUE')  # a second reader under the gate's name is another reader
+    if arrangement=='tap' and not command_readers:raise ReadinessError('TAP_NEEDS_COMMAND_READER')
+    for e in readers:
+        if not same_node(e,own) and not any(same_node(e,d) for d in command_readers):raise ReadinessError('UNDECLARED_COMMAND_READER:'+str(e.get('node_name')))
+    if arrangement=='tap':
+        for d in command_readers:
+            if not any(same_node(e,d) for e in readers):raise ReadinessError('DECLARED_READER_ABSENT:'+str(d.get('node_name')))
+        for role in ('safe','permit'):
+            if role not in io:raise ReadinessError('TAP_OUTPUT_UNKNOWN:'+role)
+            out=json.loads(io[role])
+            if out.get('limited') is not False:raise ReadinessError('READINESS_LIMITED:'+role)
+            if out.get('endpoints'):raise ReadinessError('TAP_OUTPUT_HAS_LISTENER:'+role)
+
+def validate(row,expected,nonce,before,after,arrangement='chain',command_readers=()):
     if not isinstance(row,dict) or any(not isinstance(k,str) or not isinstance(v,str) for k,v in row.items()):raise ReadinessError('STATUS_NOT_STRING_MAP')
     if row.get('nonce')!=nonce:raise ReadinessError('NONCE_MISMATCH')
     for key in ('robot_id','deployment_id','component','boot_id','config_generation'):
@@ -73,8 +108,13 @@ def validate(row,expected,nonce,before,after):
     if sample<before or sample>after or after-sample>2_000_000_000:raise ReadinessError('STATUS_CLOCK_OR_FRESHNESS_MISMATCH')
     io=json.loads(row.get('io_snapshot_json','{}'))
     if io.get('contract_version')!='core-comm-ready/1' or io.get('physical_execution')!='NOT_OBSERVED':raise ReadinessError('READINESS_CONTRACT_MISSING')
-    roles={'cmd','evidence','safety','safe','permit'} if row['component']=='pep_gate' else {'safe','permit','drive'}
+    if arrangement not in ARRANGEMENTS:raise ReadinessError('MANIFEST_ARRANGEMENT')
+    if row['component']=='pep_gate':roles={'cmd','evidence','safety'} if arrangement=='tap' else {'cmd','evidence','safety','safe','permit'}
+    else:roles={'safe','permit','drive'}
     if set(expected.get('endpoints',{}))!=roles:raise ReadinessError('ENDPOINT_DECLARATION_INCOMPLETE')
+    # the mode and the command readers first: a robot in the other mode is told so (MODE_MISMATCH), not that one of
+    # the endpoints of the declared arrangement is missing
+    if row['component']=='pep_gate':check_mode_and_readers(row,io,expected,arrangement,list(command_readers))
     for role,binding in expected['endpoints'].items():
         found=json.loads(io.get(role,'{}'))
         if found.get('limited') is not False:raise ReadinessError('READINESS_LIMITED:'+role)
@@ -95,21 +135,28 @@ def check_pair(first,second):
 def collect(manifest,deadline):
     """Manifest is an operator-trusted declaration, not an observed success file."""
     if manifest.get('version')!=1:raise ReadinessError('MANIFEST_VERSION')
+    arrangement=manifest.get('arrangement','chain')
+    if not isinstance(arrangement,str) or arrangement not in ARRANGEMENTS:raise ReadinessError('MANIFEST_ARRANGEMENT')
+    readers=manifest.get('command_readers',[])
+    if not isinstance(readers,list) or any(not isinstance(r,dict) or not r.get('node_name') or not r.get('node_namespace') for r in readers):
+        raise ReadinessError('MANIFEST_COMMAND_READERS')
     peers=manifest.get('components',[])
-    if len(peers)!=2 or {p.get('component') for p in peers}!={'pep_gate','motion_bridge'}:raise ReadinessError('COMPONENT_SET')
+    wanted={'pep_gate'} if arrangement=='tap' else {'pep_gate','motion_bridge'}  # a tap has no bridge
+    if len(peers)!=len(wanted) or {p.get('component') for p in peers}!=wanted:raise ReadinessError('COMPONENT_SET')
+    if arrangement=='tap' and not readers:raise ReadinessError('TAP_NEEDS_COMMAND_READER')
     for key in ('robot_id','deployment_id'):
         if not manifest.get(key) or any(p.get(key)!=manifest[key] for p in peers) or manifest['gateway'].get(key)!=manifest[key]:raise ReadinessError('DEPLOYMENT_SCOPE_MISMATCH')
     gateway_first=probe_gateway(manifest['gateway'],deadline)
     driver_first=probe_driver(manifest['driver'],deadline)
-    first=[query(p['socket'],p,deadline) for p in peers]
-    second=[query(p['socket'],p,deadline) for p in peers]
+    first=[query(p['socket'],p,deadline,arrangement,readers) for p in peers]
+    second=[query(p['socket'],p,deadline,arrangement,readers) for p in peers]
     gateway_second=probe_gateway(manifest['gateway'],deadline)
     driver_second=probe_driver(manifest['driver'],deadline)
     for key in ('agent_instance_id','agent_loaded_generation','deployment_id','agent_robot_id'):
         if gateway_first.get(key)!=gateway_second.get(key):raise ReadinessError('GATEWAY_CHANGED')
     if driver_first!=driver_second:raise ReadinessError('DRIVER_CHANGED')
     for a,b in zip(first,second):check_pair(a,b)
-    return dict(state='READY',scope='IO_TOPOLOGY_AND_REQUIRED_INPUTS',physical_execution='NOT_OBSERVED',components=second,gateway=gateway_second,driver=driver_second)
+    return dict(state='READY',scope='IO_TOPOLOGY_AND_REQUIRED_INPUTS',physical_execution='NOT_OBSERVED',arrangement=arrangement,components=second,gateway=gateway_second,driver=driver_second)
 
 
 def bounded_run(argv,deadline):

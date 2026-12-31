@@ -789,6 +789,9 @@ def main():
     if split_distribution(ROOT) and a.action != 'build':
         try:
             images = runtime_images(ROOT)
+            if 'tb3_gate' not in images:   # 0.2.11: the Humble gate is an optional archive; the refusal names it
+                from evaluation_runtime import role_image
+                role_image(ROOT, 'tb3_gate')
             a.cloud_image, a.gate_image = images['issuer'], images['tb3_gate']
         except ValueError as ex:
             for held_port in build_ports.values():held_port.close()

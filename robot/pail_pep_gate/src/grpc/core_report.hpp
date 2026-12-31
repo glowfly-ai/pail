@@ -5,6 +5,7 @@
 #include <google/protobuf/descriptor.h>
 #include <sodium.h>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>

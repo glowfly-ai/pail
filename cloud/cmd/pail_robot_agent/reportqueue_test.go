@@ -46,6 +46,20 @@ func waitReports(t *testing.T, f *fakeTokenClient, n int, within time.Duration) 
 	}
 }
 
+// closeAndRest closes the queue and waits until its sender has taken in the answer of the attempt that was on its way: it still
+// writes to the queue's folder then, which the test is about to remove.
+func closeAndRest(q *reportQueue) {
+	q.close()
+	quiet := 0
+	for end := time.Now().Add(5 * time.Second); quiet < 5 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		q.mu.Lock()
+		if quiet++; q.inFlight.Load() {
+			quiet = 0
+		}
+		q.mu.Unlock()
+	}
+}
+
 func newTestQueue(t *testing.T, f *fakeTokenClient, o reportQueueOptions) *reportQueue {
 	t.Helper()
 	o.RobotID = "robot-1"
@@ -59,7 +73,7 @@ func newTestQueue(t *testing.T, f *fakeTokenClient, o reportQueueOptions) *repor
 	if err != nil {
 		t.Fatalf("queue: %v", err)
 	}
-	t.Cleanup(q.close)
+	t.Cleanup(func() { closeAndRest(q) })
 	return q
 }
 
@@ -201,7 +215,9 @@ func TestOI01_DiskOverflowKeepsGapAcrossRestart(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		q.push(blockReport(i))
 	}
-	time.Sleep(30 * time.Millisecond)
+	// a report on its way is not dropped: the drop waits for the end of that attempt (0.2.11)
+	for end := time.Now().Add(2 * time.Second); q.dropped.Load() == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
 	if q.dropped.Load() == 0 {
 		t.Fatal("2 KiB cap with 200 reports must drop")
 	}

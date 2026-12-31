@@ -19,6 +19,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,8 +65,8 @@ import (
 //   - token expiry needs no invalidation here: the gate validates
 //     not_before/not_after on the signed token bytes locally.
 type tokenMirror struct {
-	upstreamCalls atomic.Uint64 // G61: upstream GetActiveToken calls (latency trace tells kept from fetched)
-	execEnabled, execRequired, execPending, execBusy bool // guarded by mu
+	upstreamCalls                                    atomic.Uint64 // G61: upstream GetActiveToken calls (latency trace tells kept from fetched)
+	execEnabled, execRequired, execPending, execBusy bool          // guarded by mu
 	execID                                           string
 	execSeq                                          uint64
 	execRetry                                        time.Time
@@ -908,6 +909,13 @@ func (p *operatorProxy) IngestContextEvent(ctx context.Context, req *operatorpb.
 }
 
 func main() {
+	// a hand-run check of the software manifest; nothing of the service starts (software_check.go)
+	if rc, taken := softwareCheckCommand(os.Args[1:], os.Stdout, os.Getenv); taken {
+		os.Exit(rc)
+	}
+	if rc, taken := actionCheckCommand(os.Args[1:], os.Stdout, os.Getenv); taken {
+		os.Exit(rc)
+	}
 	// BG (PAIL-BG-LLD-v1 §4): before anything binds a port.
 	deploysec.Preflight("pail_robot_agent")
 	// S19 : private key modes, beside Preflight and not
@@ -1071,6 +1079,22 @@ func main() {
 	wireCohortGuard(rq, m, func(e error) { deploysec.RefuseConfig("pail_robot_agent", e) })
 
 	m.enableExecutionFence(os.Getenv("PAIL_PROFILE") != "dev")
+	// 1.1.9 supplement: the optional software_inventory module, off without a manifest (software_run.go).
+	swRate, err := swReadRateSetting(os.Getenv("PAIL_SOFTWARE_READ_RATE"))
+	if err != nil {
+		deploysec.RefuseConfig("pail_robot_agent", err)
+	}
+	startSoftwareInventory(context.Background(), swRunConfig{RobotID: robotID, ReadBytesPerSec: swRate,
+		ManifestPath: swOr(os.Getenv("PAIL_OEM_SOFTWARE_MANIFEST"), "/etc/pail-oem/oem_software.yaml"),
+		StateDir:     filepath.Join(swOr(os.Getenv("PAIL_REPORT_QUEUE_DIR"), "/var/lib/pail_robot_agent"), "software"),
+		StatusDir:    swOr(os.Getenv("PAIL_SOFTWARE_STATUS_DIR"), "/run/pail-software"),
+		SockPath:     swOr(os.Getenv("PAIL_SOFTWARE_SOCK"), "/run/pail-software/software.sock"),
+		SockGID:      swGroupID(swOr(os.Getenv("PAIL_SOFTWARE_GROUP"), "pail-oem")), Client: tc})
+	// What the robot was observed to do, from the action observer; off without a configuration (action_run.go).
+	startActionRecord(context.Background(), acRunConfig{RobotID: robotID, ConfigPath: swOr(os.Getenv("PAIL_ACTION_CONFIG"), acConfigDefault),
+		StateDir: filepath.Join(swOr(os.Getenv("PAIL_REPORT_QUEUE_DIR"), "/var/lib/pail_robot_agent"), "actions"),
+		SockPath: swOr(os.Getenv("PAIL_ACTION_SOCK"), "/run/pail-action/action.sock"),
+		SockGID:  swGroupID(swOr(os.Getenv("PAIL_ACTION_GROUP"), "pail-observe")), Client: tc})
 	go subscribeBeacons(conn, bs, keypair, robotID, m, rq)
 
 	// KM2-2 (KM LLD §7.1): signed keyring bundle pull. Enabled only when a

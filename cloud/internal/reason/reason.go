@@ -128,6 +128,10 @@ var table = []Entry{
 	// Obtain stronger evidence rather than realigning the robot; this is normal
 	// conditional defense, not an infrastructure fault.
 	{Code: "ERR_EVIDENCE_TRUST_CLASS", Value: 0x1A, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevNormalDefense, FloorMS: 2000},
+	// 0.2.11: nobody subscribes the gate's output (/safe_cmd_vel) — with SROS 2, a handshake with the bridge that never
+	// finished. The gate does not judge the command and spends no permit; a permit that is held is stopped. An anomaly
+	// of the robot's own programs, not a defence against the plan: the bridge has to be there before a retry helps.
+	{Code: "ERR_OUTPUT_UNHEARD", Value: 0x1B, Plane: PlaneBurst, Disposition: DispConditional, Severity: SevAnomaly, FloorMS: 2000},
 
 	// 0x2X chain and sequence integrity
 	{Code: "ERR_CHAIN_BROKEN", Value: 0x20, Plane: PlaneBurst, Disposition: DispPermanent, Severity: SevSuspectedTamper, ProducerNone: true},

@@ -1,0 +1,35 @@
+version: 1
+robot_id: robot-02
+robot_class: arm
+settle_s: 5
+channels:
+  - id: arm
+    kind: joint_group
+    topic: /joint_states
+    type: sensor_msgs/msg/JointState
+    joints: [joint1, joint2, joint3, joint4]
+    source: joint_encoder
+    basis: measured
+    stop: true
+    still: {joint_rps: 0.01}
+    dead_band: {joint_rad: 0.002}
+    uncertainty: {joint_rps: 0.01, joint_rad: 0.002}
+    max_gap_ms: 200
+  - id: hand
+    kind: gripper
+    topic: /joint_states
+    type: sensor_msgs/msg/JointState
+    joints: [gripper_left_joint]
+    source: joint_encoder
+    basis: measured
+    stop: false
+    max_gap_ms: 200
+  - id: arm_result
+    kind: controller_result
+    action: /arm_controller/follow_joint_trajectory
+    type: control_msgs/action/FollowJointTrajectory
+    source: trajectory_controller
+    basis: claimed
+    stop: false
+delivered:
+  - {id: arm_goal, channels: [arm], action: /arm_controller/follow_joint_trajectory, type: control_msgs/action/FollowJointTrajectory}

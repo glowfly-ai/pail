@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <cmath>
 #include <functional>
@@ -26,6 +28,7 @@
 #include "pail_msgs/msg/permit.hpp"
 
 #include "pail_deploy_guard/deploy_guard.hpp"
+#include "pail_deploy_guard/link_guard.hpp"
 // DC-8 : the silence watchdog is half of the deadman and a
 // judgment — it must read the same clock as the gate. Under use_sim_time a
 // frozen /clock made the node-time permit age stop growing: the watchdog
@@ -36,6 +39,11 @@
 // The wall-clock floor in the keyring state file, judged with the gate's own code
 // (libpail_gate src/wall_floor.cpp) before the participant exists.
 #include "pail_gate/wall_floor.hpp"
+// to-do row 130: "does this robot's policy say observe?", asked with the policy loader of libpail_gate
+// (src/policy_load.cpp, the loader of the library's gate session). The ROS gate node reads gate_mode with a reader
+// of its own that follows the same rules (absent key = enforce, any value but enforce and observe refuses the start);
+// where the two would differ the bridge stays in the chain or the gate does not start, and neither opens anything.
+#include "pail_gate/policy_load.hpp"
 #include "pail_pep_gate/latency_trace.hpp"
 
 using namespace std::chrono_literals;
@@ -107,9 +115,12 @@ public:
     }
 
 
+    init_link_guard();
     RCLCPP_INFO(get_logger(), "motion bridge up: HOLD (deadline=%dms, window=%dms)",
                 permit_deadline_ms_, 2 * permit_deadline_ms_);
   }
+  // 0.2.11: the link guard asked for a restart (it has shut the context down); main() returns kExitRelink.
+  bool relink_requested() const { return relink_requested_; }
 
 private:
 #ifdef PAIL_MOTION_BRIDGE_UNDER_TEST
@@ -129,6 +140,66 @@ private:
         safe_sub_->get_publisher_count(), permit_sub_->get_publisher_count(),
         drive_pub_->get_subscription_count(), forwarding_,
         static_cast<unsigned long long>(safe_samples_), static_cast<unsigned long long>(output_seq_));
+    link_guard_tick((pail_robotops::MonoNS() - link_start_ns_) / 1000000000LL);
+  }
+
+  // ---- 0.2.11: link guard (LG-R7; pail_deploy_guard/link_guard.hpp holds the rule) ----
+  // The bridge needs one link: somebody subscribes /drive_cmd_vel (the robot's driver). With SROS 2 a handshake that
+  // did not finish is never tried again by the middleware; a bridge that is started again meets the driver afresh.
+  // Its link to the gate is the gate's to watch: two programs leaving for the same missing link double the trouble.
+  void init_link_guard() {
+    using namespace pail_deploy_guard;
+    link_start_ns_ = pail_robotops::MonoNS();
+    // read by name, one call each: the settings register (oss/gen_config_registry.py) finds them by these literals
+    auto text = [](const char *v) { return std::string(v ? v : ""); };
+    bool on = true;
+    std::string err;
+    if (!ParseLinkGuardSwitch(text(std::getenv("PAIL_LINK_GUARD")), &on, &err)) throw ConfigRefused(err);
+    if (!on) {
+      RCLCPP_WARN(get_logger(), "%s", LinkGuardOffLine("PAIL_BRIDGE", "PAIL_LINK_GUARD=off").c_str());
+      return;
+    }
+    link_state_path_ = LinkGuardStatePath("motion_bridge", text(std::getenv("PAIL_LINK_GUARD_STATE")), text(std::getenv("RUNTIME_DIRECTORY")));
+    const LinkGuardLoad loaded = LoadLinkGuardState(link_state_path_, ReadBootId());
+    // Stored once now: a count that cannot be stored must be known before the bridge could ever leave.
+    const bool writable = loaded.usable && SaveLinkGuardState(link_state_path_, loaded.state);
+    link_guard_ = LinkGuard(true, loaded.state, writable);
+    if (!writable) {
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardOffLine("PAIL_BRIDGE", loaded.usable ? "state file not writable: " + link_state_path_
+                                                                                    : "the boot id is not readable").c_str());
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "PAIL_BRIDGE_LINK_GUARD on needs=driver attempts=%d wait_s=%d state=%s",
+                link_guard_.state().attempts, link_guard_.wait_s(), link_state_path_.c_str());
+  }
+  // One run a second (the state timer). now_s: seconds since the bridge started.
+  void link_guard_tick(int64_t now_s) {
+    using namespace pail_deploy_guard;
+    link_missing_ = drive_pub_->get_subscription_count() >= 1 ? "" : "driver";
+    if (!link_guard_.enabled() || relink_requested_) return;
+    const int before = link_guard_.state().attempts;
+    // forwarding = a permit is live: the bridge does not leave under it
+    const LinkAction a = link_guard_.update(now_s, link_missing_.empty(), forwarding_);
+    if (link_guard_.dirty() && !SaveLinkGuardState(link_state_path_, link_guard_.state())) {
+      link_guard_.set_unwritable();  // it stays: a count that is not stored could not stop at three
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardOffLine("PAIL_BRIDGE", "state file not writable: " + link_state_path_).c_str());
+      return;
+    }
+    if (a == LinkAction::Restart) {
+      RCLCPP_WARN(get_logger(), "%s", LinkGuardRelinkLine("PAIL_BRIDGE", link_guard_.state().attempts, link_missing_,
+                                                          link_guard_.missing_for(now_s)).c_str());
+      relink_requested_ = true;
+      rclcpp::shutdown();  // main() returns kExitRelink; the service manager starts the bridge again
+    } else if (a == LinkAction::GaveUp) {
+      RCLCPP_ERROR(get_logger(), "%s", LinkGuardStuckLine("PAIL_BRIDGE", link_missing_).c_str());
+    } else if (before > 0 && link_guard_.state().attempts == 0) {
+      RCLCPP_INFO(get_logger(), "%s", LinkGuardOkLine("PAIL_BRIDGE", before).c_str());
+    }
+  }
+  std::string link_guard_state() const {
+    if (!link_guard_.enabled() || !link_guard_.writable()) return "off";
+    if (link_missing_.empty()) return "ok";
+    return link_guard_.gave_up() ? "gave_up" : "waiting";
   }
 
   void to_hold(const char *why) {
@@ -289,7 +360,8 @@ private:
     pail_robotops::Fields result = {{"config_generation",status_generation_},{"resolved_settings_json",status_settings_json_},{"state",forwarding_?"FORWARDING":"HOLD"},{"permit_seen",last_permit_mono_ns_>0?"true":"false"},{"permit_valid",last_permit_valid_?"true":"false"},{"permit_seq",std::to_string(last_permit_seq_)},{"last_permit_mono_ns",std::to_string(last_permit_mono_ns_)},{"output_seq",std::to_string(output_seq_)},{"last_output_mono_ns",std::to_string(last_output_mono_ns_)},{"last_output",last_output_},{"output_basis","ROS_publish_returned; driver/physical_delivery_NOT_observed"},
       {"nonzero_publish_calls",std::to_string(nonzero_publish_calls_)},{"hold_count",std::to_string(hold_count_)},{"last_hold_reason",last_hold_reason_},
       {"last_gap_ms",std::to_string(last_gap_ms_)},{"last_gap_kind",last_gap_kind_},{"permits_unobserved_total",std::to_string(permits_unobserved_total_)},
-      {"transitions_suppressed_total",std::to_string(transitions_suppressed_total_)},{"clock_basis","elapsed_suspend_inclusive"}};
+      {"transitions_suppressed_total",std::to_string(transitions_suppressed_total_)},{"clock_basis","elapsed_suspend_inclusive"},
+      {"link_guard_state",link_guard_state()},{"link_guard_attempts",std::to_string(link_guard_.state().attempts)},{"link_guard_missing",link_missing_}};
  result["io_snapshot_json"]=io;return result;
   }
   std::unique_ptr<pail_robotops::StatusServer> status_server_;
@@ -307,6 +379,11 @@ private:
   int transitions_this_second_{0}, transitions_suppressed_{0};
   int permit_deadline_ms_{100};
   bool forwarding_{false};
+  // 0.2.11 link guard: off until init_link_guard() has read the setting and the stored count.
+  pail_deploy_guard::LinkGuard link_guard_{false, pail_deploy_guard::LinkGuardState{}, false};
+  std::string link_state_path_, link_missing_;
+  int64_t link_start_ns_{0};
+  bool relink_requested_{false};
   bool last_permit_valid_{false};
   uint32_t last_permit_seq_{0};
   int64_t permit_age_ms() {
@@ -333,6 +410,23 @@ int main(int argc, char **argv) {
   // SD3 (§3): the shell preflight is skipped whenever the entrypoint is replaced,
   // so S0~S3 are decided here, before any ROS participant is created.
   pail_deploy_guard::EnforceDeployGuard("motion_bridge", argc, argv);
+  // to-do row 130: the observe (tap) arrangement has no bridge. A bridge started beside an observe gate would hold a
+  // chain the gate never feeds (and, wired after a driver that reads the commands itself, would be a second writer
+  // of zeros). So it stands down: one line, exit 0, and the service manager does not start it again (on-failure).
+  // Only a policy the gate itself would run and that says observe takes the bridge out; an absent, unreadable or
+  // refused policy, a missing key and any other value all leave it in the enforce chain.
+  {
+    const char *policy_env = std::getenv("PAIL_POLICY_FILE");
+    const std::string policy_path = (policy_env && *policy_env) ? policy_env : "/etc/pail/policy.yaml";
+    if (pail_pep_gate::PolicySaysObserve(policy_path, nullptr)) {
+      std::fprintf(stderr,
+                   "PAIL_BRIDGE_STAND_DOWN gate_mode=observe policy=%s — the observe arrangement has no "
+                   "bridge; not starting (exit 0)\n",
+                   policy_path.c_str());
+      std::fflush(stderr);
+      return 0;
+    }
+  }
   // The wall-clock floor, judged before the participant exists: with SROS2 on, a
   // clock behind the security certificates aborts inside the middleware while the
   // participant is being created (measured: SIGABRT and a restart every 5 seconds).
@@ -349,14 +443,19 @@ int main(int argc, char **argv) {
   }
   rclcpp::init(argc, argv);
   // See pep_gate_node.cpp: a constructor-time configuration refusal exits 78 here.
+  bool relink = false;
   try {
-    rclcpp::spin(std::make_shared<MotionBridgeNode>());
+    auto node = std::make_shared<MotionBridgeNode>();
+    rclcpp::spin(node);
+    relink = node->relink_requested();
   } catch (const pail_deploy_guard::ConfigRefused &e) {
     std::fprintf(stderr, "PAIL STARTUP REFUSED: %s [component=motion_bridge]\n", e.what());
     rclcpp::shutdown();
     return pail_deploy_guard::kExitConfig;
   }
   rclcpp::shutdown();
-  return 0;
+  // 0.2.11: the driver's link stayed missing. The service manager starts the bridge again (Restart=on-failure; 78 is
+  // the only status that is not restarted) and it meets the driver afresh.
+  return relink ? pail_deploy_guard::kExitRelink : 0;
 }
 #endif  // PAIL_MOTION_BRIDGE_UNDER_TEST

@@ -3,8 +3,15 @@
 #
 # Includes the gate, the decision library and the motion bridge. Since 0.2.9 the library (pail_gate) and the interface
 # definitions (pail_proto) are packages of the same workspace: colcon builds them first and the gate links the library.
-ARG PAIL_ROS_BASE=ros:humble-ros-base@sha256:3a72f759499e2d5e858df326c164a3c88b37760a41db03543b48fe2399cb9e87
-FROM ${PAIL_ROS_BASE}
+#
+# 0.2.11: two stages. `builder` builds on ros-base with the compilers and -dev packages; `runtime` is the delivered
+# image, on the ros-core that the ros-base was built on (its layers are the first layers of the ros-base;
+# examples/common/ros_distro.py holds the pinned pairs). The runtime stage keeps the install tree and, from the build
+# tree, the test executables and CTest files, because the release validation runs CTest in the delivered gate image.
+# Object files, archives and generated sources stay in the builder.
+ARG PAIL_ROS_BASE=ros:humble-ros-base@sha256:c9216ad36f6d7c69994cb192df28f6d325766dc2e0851f0c2809f438d7e5c221
+ARG PAIL_ROS_RUNTIME_BASE=ros:humble-ros-core@sha256:aac2b4215b5564fefc86da71cddfb2bb1486804777e0a532f2fec93a2978c0d6
+FROM ${PAIL_ROS_BASE} AS builder
 
 SHELL ["/bin/bash", "-lc"]
 
@@ -15,6 +22,7 @@ COPY robot/pail_msgs ./src/pail_msgs
 COPY robot/pail_deploy_guard ./src/pail_deploy_guard
 COPY robot/pail_pep_gate ./src/pail_pep_gate
 COPY robot/pail_motion_bridge ./src/pail_motion_bridge
+COPY robot/pail_action_observer ./src/pail_action_observer
 COPY robot/pail_robot ./src/pail_robot
 COPY libpail_gate ./src/pail_gate
 COPY spec/vectors/token/tokens.vec /opt/spec/vectors/token/tokens.vec
@@ -33,7 +41,7 @@ RUN chmod -R go+rX /opt/pail_ws/src
 # glibc (CVE-2026-136270) and dbus (CVE-2026-143951) builds that the pinned bases predate. Naming an installed package
 # upgrades exactly it and the packages of the same source apt pulls with it (libc6-dev, libc-dev-bin, ...); no general
 # upgrade runs. pail_floor then checks EVERY installed package of the source against the fixed build. Jazzy (noble)
-# has no floor: no fixed noble build was checked in a noble image, so it gets the named install only.
+# has no glibc/dbus floor: for them no fixed noble build was checked in a noble image, so it gets the named install only.
 # 0.2.10 (owner decision 2026-12-16): fzf (an Ubuntu package ros-lyrical-ros2cli depends on, built with an old Go)
 # and /usr/bin/pebble (a file of the Ubuntu 26.04 base, owned by no package) are removed; PAIL runs neither, and
 # both carried fixable Go findings. The build fails when either is still there.
@@ -59,23 +67,105 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # grpc++ stubs. Build with OFF to reproduce the no-grpc gate.
 ARG PAIL_ENABLE_GRPC=ON
 ARG PAIL_BUILD_JOBS=2
+# The dual signature (Ed25519 + ML-DSA-65) of the decision library: auto turns it on for ROS 2 Lyrical (Ubuntu 26.04,
+# OpenSSL 3.5) and off for the others. OFF builds a Lyrical gate that checks Ed25519 only; such a gate starts in the
+# production profile with an Ed25519 trust bundle and refuses a dual-signature bundle (docs/PQC_EXPERIMENTAL.md).
+# ON elsewhere fails in CMake: it needs OpenSSL 3.5.
+ARG PAIL_GATE_DUAL=auto
 
 # 0.2.9: BUILD_TESTING=ON is stated because the decision library builds its tests only when asked (the ROS packages
 # build theirs by default); PAIL_GATE_REPO_ROOT names where the vector files copied above sit.
 # 0.2.8: BuildKit's per-build TRACEPARENT would land in colcon's environment snapshot, and colcon and CMake name
 # their bookkeeping after the build time. The build tree stays (the image's CTest runs from it); those files go.
+# 0.2.11: CMake 3.26 and later write the configure log as CMakeConfigureLog.yaml (its content changes between builds), and the
+# Makefile2 of a ROS interface package can list the same dependencies in a different order from build to build.
+# The image has no compiler and never runs make; CTest reads CTestTestfile.cmake only. Both files go as well.
+# 0.2.11 (owner decision 2026-12-17, as fzf in 0.2.10): on ROS 2 Lyrical, python3-setuptools is purged after
+# the build. Ubuntu 26.04's package vendors wheel 0.45.1 and jaraco.context 5.3.0 (GHSA-8rrh-rw8j-w5fx,
+# GHSA-58pv-8j8x-9vj2) and the archive has no newer build; the image needs it only for the two Python setup.py files
+# of the build. Measured before the change: no process of the gate's start imports setuptools, pkg_resources, wheel
+# or jaraco. The packages that depend on it stay installed with that dependency unmet (`apt-get check` names it).
+# python3-pkg-resources (same source) goes in the same call: it keeps setuptools/_vendor, so setuptools would still
+# import as an empty namespace. The build fails when setuptools can still be imported or the ros2 command does not start.
 # 0.2.9: no --symlink-install. Every package of the workspace is now an ament or CMake package by its manifest, and
 # that option would turn the install tree (the node executables included) into links into the build tree. The
 # install tree holds copies and does not lean on the build tree or the source tree.
 RUN source /opt/ros/${ROS_DISTRO}/setup.bash \
-  && dual=OFF && if [ "$ROS_DISTRO" = lyrical ]; then dual=ON; fi \
+  && case "$PAIL_GATE_DUAL" in auto) dual=OFF; if [ "$ROS_DISTRO" = lyrical ]; then dual=ON; fi;; ON|OFF) dual=$PAIL_GATE_DUAL;; *) echo "PAIL_GATE_DUAL must be auto, ON or OFF, not '$PAIL_GATE_DUAL'" >&2; exit 1;; esac \
   && unset TRACEPARENT \
   && MAKEFLAGS="-j${PAIL_BUILD_JOBS}" colcon build --merge-install --executor sequential \
        --event-handlers console_direct+ \
        --cmake-args -DPAIL_GATE_DUAL=${dual} -DPAIL_ENABLE_GRPC=${PAIL_ENABLE_GRPC} -DBUILD_TESTING=ON -DPAIL_GATE_REPO_ROOT=/opt \
   && rm -rf /opt/pail_ws/log /opt/pail_ws/build/*/.cmake/api/v1/reply \
-  && rm -f /opt/pail_ws/build/*/CMakeFiles/CMakeOutput.log \
-  && ls -la /opt/pail_ws/install
+  && rm -f /opt/pail_ws/build/*/CMakeFiles/CMakeOutput.log /opt/pail_ws/build/*/CMakeFiles/CMakeConfigureLog.yaml \
+           /opt/pail_ws/build/*/CMakeFiles/Makefile2 \
+  && ls -la /opt/pail_ws/install \
+  && find /opt/pail_ws/build -type f \( -name '*.o' -o -name '*.a' -o -name '*.d' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.h' -o -name '*.hpp' \) -delete \
+  && find /opt/pail_ws/build -type d -empty -delete
+
+# ---- runtime: the delivered gate image ----------------------------------------------------------------------------
+FROM ${PAIL_ROS_RUNTIME_BASE} AS runtime
+
+SHELL ["/bin/bash", "-lc"]
+
+# The runtime libraries of the workspace by name (the -dev packages of the builder stage minus headers and tools),
+# per Ubuntu: research of 0.2.11 ran ldd over every executable, library and test of the 0.2.10 images. cmake is here
+# for ctest only. The security steps of the builder's apt step are repeated here, where the delivered packages are:
+# the version floors, fzf and pebble. Jazzy (noble) has no glibc/dbus floor, as in the builder stage.
+# On Lyrical the builder names libssl-dev, which brings the security pocket's OpenSSL; the runtime stage names that
+# OpenSSL's runtime packages, or the delivered gate keeps the pinned base's older build (item 6 SBOM diff, SZ-L1-G8).
+# The packages of the source shadow are named for the same reason (CVE-2026-150246), with a floor: passwd on Lyrical
+# (with login.defs), login and passwd on Jazzy (noble). Humble (jammy) had no finding for it.
+ARG SOURCE_DATE_EPOCH
+RUN . /etc/os-release && case "$VERSION_CODENAME" in jammy) rt="libgrpc++1 libprotobuf23 libyaml-cpp0.7";; noble|resolute) rt="libgrpc++1.51t64 libprotobuf32t64 libyaml-cpp0.8";; *) echo "no runtime package list is recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
+  && apt-get update && apt-get install -y --no-install-recommends \
+    cmake procps libbrotli1 libc6 libc-bin libdbus-1-3 libsodium23 $rt \
+    $(if [ "$ROS_DISTRO" = lyrical ]; then echo libssl3t64 openssl openssl-provider-legacy passwd; fi) \
+    $(if [ "$VERSION_CODENAME" = noble ]; then echo login passwd; fi) \
+  && if dpkg-query -W -f='${db:Status-Abbrev}' fzf 2>/dev/null | grep -q '^ii'; then dpkg --purge --force-depends fzf; fi \
+  && rm -f /usr/bin/pebble \
+  && ! command -v fzf && test ! -e /usr/bin/pebble \
+  && case "$VERSION_CODENAME" in jammy) f=1.0.9-2ubuntu0.1;; noble) f=1.1.0-2ubuntu0.1;; resolute) f=1.2.0-3ubuntu0.1;; *) echo "no patched libbrotli1 version is recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libbrotli1)" ge "$f" \
+  && pail_floor() { n=0; for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${source:Package} ${binary:Package}\n' | awk -v s="$1" '$1 == "ii" && $2 == s {print $3}'); do n=$((n+1)); v=$(dpkg-query -W -f='${Version}' "$p"); dpkg --compare-versions "$v" ge "$2" || { echo "$p $v is older than the fixed $1 build $2" >&2; return 1; }; echo "fixed $1 >= $2: $p $v"; done; [ "$n" -gt 0 ] || { echo "no installed package of source $1" >&2; return 1; }; } \
+  && case "$VERSION_CODENAME" in jammy) glibc=2.35-0ubuntu3.19 dbus=1.12.20-2ubuntu4.3;; resolute) glibc=2.43-2ubuntu2.8 dbus=1.16.2-2ubuntu4.1;; noble) glibc= dbus=;; *) echo "no fixed glibc and dbus versions are recorded for $VERSION_CODENAME" >&2; exit 1;; esac \
+  && if [ "$VERSION_CODENAME" = resolute ]; then pail_floor shadow 1:4.17.4-2ubuntu3.2; fi \
+  && if [ "$VERSION_CODENAME" = noble ]; then pail_floor shadow 1:4.13+dfsg1-4ubuntu3.4; fi \
+  && if [ -n "$glibc" ]; then pail_floor glibc "$glibc" && pail_floor dbus "$dbus"; fi \
+  && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+
+# The install tree, the pruned build tree (test executables, CTest files, the workspace's shared libraries), the test
+# vectors, and the source-tree files the image's tests open by their source path: the decision-library fixtures, the
+# policy-freshness vectors, the recorded run of the action observer's test, the deploy-guard matrices, its Python tests and their PYTHONPATH package (the paths that
+# the packages' CMakeLists.txt pass to add_test).
+COPY --from=builder /opt/pail_ws/install /opt/pail_ws/install
+COPY --from=builder /opt/pail_ws/build /opt/pail_ws/build
+COPY --from=builder /opt/spec /opt/spec
+COPY --from=builder /opt/pail_ws/src/pail_gate/test/fixtures /opt/pail_ws/src/pail_gate/test/fixtures
+COPY --from=builder /opt/pail_ws/src/pail_pep_gate/test/fixtures /opt/pail_ws/src/pail_pep_gate/test/fixtures
+COPY --from=builder /opt/pail_ws/src/pail_action_observer/test/data /opt/pail_ws/src/pail_action_observer/test/data
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/known_dev_keys.tsv /opt/pail_ws/src/pail_deploy_guard/known_dev_keys.tsv
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/pail_deploy_guard /opt/pail_ws/src/pail_deploy_guard/pail_deploy_guard
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/test/guard_matrix.tsv /opt/pail_ws/src/pail_deploy_guard/test/guard_matrix.tsv
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/test/threshold_matrix.tsv /opt/pail_ws/src/pail_deploy_guard/test/threshold_matrix.tsv
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/test/test_deploy_guard.py /opt/pail_ws/src/pail_deploy_guard/test/test_deploy_guard.py
+COPY --from=builder /opt/pail_ws/src/pail_deploy_guard/test/test_process_identity.py /opt/pail_ws/src/pail_deploy_guard/test/test_process_identity.py
+WORKDIR /opt/pail_ws
+
+# 0.2.11 (owner decision 2026-12-17): on ROS 2 Lyrical, python3-setuptools and python3-pkg-resources are purged
+# (wheel 0.45.1 and jaraco.context 5.3.0 vendored in Ubuntu 26.04's package: GHSA-8rrh-rw8j-w5fx,
+# GHSA-58pv-8j8x-9vj2; no newer build in the archive). The runtime image needs neither; the packages that depend on it
+# stay installed with that dependency unmet (`apt-get check` names it). The build fails when setuptools can still be
+# imported or the ros2 command does not start. The workspace's setup files are checked here too. The ROS environment is
+# sourced first: a RUN of this stage does not inherit the builder's environment, and ros2 is on PATH only after it.
+RUN source /opt/ros/${ROS_DISTRO}/setup.bash \
+  && if [ "$ROS_DISTRO" = lyrical ]; then \
+       dpkg --purge --force-depends python3-setuptools python3-pkg-resources \
+       && rm -f /var/log/dpkg.log \
+       && ! python3 -c 'import setuptools' 2>/dev/null \
+       && ros2 --help > /dev/null; \
+     fi \
+  && source /opt/pail_ws/install/setup.bash && ros2 pkg prefix pail_pep_gate > /dev/null
 
 # Narrow COPY on purpose — `COPY config /etc/pail` would bake generated key
 # material (config/keys, grpc_certs, sros2_keystore) into the image.
@@ -114,11 +204,13 @@ COPY robot/pail_pep_gate/scripts/pep_gate_entrypoint.sh /usr/local/bin/pep_gate_
 # (scripts/) and at run time (this image) — two copies would let a divergence
 # read as a pass.
 COPY robot/pail_motion_bridge/scripts/motion_bridge_entrypoint.sh /usr/local/bin/motion_bridge_entrypoint.sh
+COPY robot/pail_action_observer/scripts/action_observer_entrypoint.sh /usr/local/bin/action_observer_entrypoint.sh
 COPY robot/pail_deploy_guard/scripts/_keymode.sh /usr/local/bin/_keymode.sh
 # Absolute modes — shell scripts are read to be interpreted (see above).
 RUN chmod 0755 /usr/local/bin/_pail_preflight.sh \
                 /usr/local/bin/pep_gate_entrypoint.sh \
                 /usr/local/bin/motion_bridge_entrypoint.sh \
+                /usr/local/bin/action_observer_entrypoint.sh \
                 /usr/local/bin/_keymode.sh
 
 COPY LICENSE NOTICE /opt/pail/licenses/core/

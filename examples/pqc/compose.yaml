@@ -70,12 +70,14 @@ services:
     cap_drop: [ALL]
     pull_policy: never
     entrypoint: [/bin/bash, -c]
-    # Two stand-in nodes (a planner that asks for a small motion, a sensor feed) and the gate node of the image.
+    # Three stand-in nodes (a planner that asks for a small motion, a sensor feed, a listener that throws the output
+    # of the gate away) and the gate node of the image.
     command:
       - |
         source /opt/ros/$$ROS_DISTRO/setup.bash && source /opt/pail_ws/install/setup.bash
         ROS_SECURITY_ENCLAVE_OVERRIDE=/oem_planner python3 -u /example/robot.py planner > /log/planner.log 2>&1 &
         ROS_SECURITY_ENCLAVE_OVERRIDE=/safety_adapter python3 -u /example/robot.py sensor > /log/sensor.log 2>&1 &
+        ROS_SECURITY_ENCLAVE_OVERRIDE=/motion_bridge python3 -u /example/robot.py listener > /log/listener.log 2>&1 &
         ROS_SECURITY_ENCLAVE_OVERRIDE=/pep_gate exec /usr/local/bin/pep_gate_entrypoint.sh
     volumes:
       - ${PAIL_PQC_STATE}/config:/etc/pail:ro

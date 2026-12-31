@@ -1,6 +1,6 @@
 # PAIL — Physical Action Identity Layer
 
-> **공개 목적과 한계.** PAIL 0.2.10는 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
+> **공개 목적과 한계.** PAIL 0.2.11은 개발자 검토·연구·통합 평가를 목적으로 공개합니다. 이 공개본은 실운영 적합성이나 물리적·기능적 안전 인증을 보증하지 않습니다. 실운영 적용에는 해당 배치에 대한 별도의 통합·보안·안전성 평가가 필요합니다. 이는 공개본의 검증 범위를 설명하는 것으로, PAIL Core의 Apache-2.0 이용 권리를 변경하지 않습니다.
 
 > This is the Korean edition. The canonical document is
 > [`README.md`](README.md) (English).
@@ -33,11 +33,19 @@ Jetson Orin Nano Super(네이티브 CPU), L40S 위의 Isaac Sim(amd64)에서 측
 
 Docker 가 있는 노트북에서 명령 세 줄이다. 이슈어·게이트·모션 브리지는 실제 구성 요소이고,
 시뮬레이션인 것은 TurtleBot3 베이스와 태그 리더, 안전 피드뿐이다. 호스트 ROS 도, 계정도,
-하드웨어도 필요 없다. 평가 꾸러미는 [0.2.10 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.10)에서
-아키텍처에 맞는 것을 받아 그 디렉터리에서 아래를 실행한다.
+하드웨어도 필요 없다. [0.2.11 release 페이지](https://github.com/glowfly-ai/pail/releases/tag/0.2.11)에서
+아키텍처에 맞는 오프라인 평가 꾸러미와 같은 아키텍처의 ROS 2 Humble 게이트 파일을 받는다. 게이트 파일은
+꾸러미의 `images/` 디렉터리에 두고, 꾸러미 디렉터리에서 아래를 실행한다.
+
+| 돌리려는 것 | 받을 파일 |
+|---|---|
+| Microduck 데모(ROS 2 없음) | 오프라인 평가 ZIP |
+| 아래 TurtleBot3 데모 | 오프라인 평가 ZIP과 Humble 게이트 파일 |
+| 로봇에 게이트 설치 | 로봇의 ROS 2 배포판에 맞는 패키지 묶음(아래 "로봇에 Debian 꾸러미로" 경로) |
+| 소스 빌드 | Core 소스 ZIP(아래 "ROS 2 패키지를 소스에서" 경로) |
 
 ```sh
-python3 evaluation.py load                               # 제공된 이미지 아카이브
+python3 evaluation.py load                               # 제공된 이미지 아카이브와 게이트 파일
 python3 evaluation.py tb3 --state /tmp/pail-tb3-live     # CONSOLE=http://127.0.0.1:8765/ 를 찍는다
 python3 evaluation.py stop-tb3 --state /tmp/pail-tb3-live
 ```
@@ -287,7 +295,8 @@ docker run --rm --network none -v "$PWD":/src:ro -w /src/cmd/pail-verify \
   게이트와 모션 브리지를 자기 colcon 작업 공간에서 `rosdep`과 `colcon`으로 빌드하는 안내다.
   그렇게 빌드한 바이너리는 릴리스의 서명·검증 범위 밖이다.
 - **로봇에 Debian 꾸러미로(미리보기):** [INSTALL_APT.ko.md](docs/INSTALL_APT.ko.md)는 게이트, 모션
-  브리지, 로봇 에이전트를 릴리스의 오프라인 꾸러미 묶음에서 systemd 서비스로 설치하는 안내다.
+  브리지, 로봇 에이전트를 릴리스의 오프라인 꾸러미 묶음에서 systemd 서비스로 설치하는 안내다. 묶음 하나에는
+  ROS 2 배포판 하나의 꾸러미만 들어 있으므로, 로봇의 배포판과 아키텍처에 맞는 묶음 하나를 받는다.
 - **이중 서명(실험 기능):** [docs/PQC_EXPERIMENTAL.ko.md](docs/PQC_EXPERIMENTAL.ko.md)는 허가를 Ed25519와
   ML-DSA-65로 두 번 서명했을 때 Ubuntu 26.04에서 빌드한 게이트가 무엇을 확인하는지, 운영에 쓰기에는 무엇이
   빠져 있는지, 컴퓨터 한 대에서 어떻게 해 보는지 적은 문서다.

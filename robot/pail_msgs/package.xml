@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>pail_msgs</name>
-  <version>0.2.10</version>
+  <version>0.2.11</version>
   <description>PAIL ROS 2 messages</description>
   <maintainer email="security@glowfly.ai">Glowfly</maintainer>
   <license>Apache-2.0</license>

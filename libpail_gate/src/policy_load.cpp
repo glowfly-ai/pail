@@ -207,4 +207,15 @@ bool LoadSessionPolicy(const std::string &path, SessionPolicy *out, std::string 
   return true;
 }
 
+bool PolicySaysObserve(const std::string &path, std::string *found) {
+  SessionPolicy policy;
+  std::string error;
+  if (!LoadSessionPolicy(path, &policy, &error)) {
+    if (found) *found = "policy not loaded: " + error;
+    return false;
+  }
+  if (found) *found = "gate_mode=" + policy.gate_mode;
+  return policy.gate_mode == "observe";
+}
+
 }  // namespace pail_pep_gate

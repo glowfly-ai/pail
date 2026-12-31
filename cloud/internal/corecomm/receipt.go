@@ -16,6 +16,12 @@ var ErrPending = errors.New("REPORT_RECEIPT_PENDING")
 // TerminalRejected records a rejection, never confirms an authorization effect.
 var ErrTerminalRejected = errors.New("REPORT_TERMINAL_REJECTED")
 
+// ReportOutcomeUnknown is the message of the Unavailable answer to a resend of an effect report whose first handling
+// did not finish: the Issuer cannot say whether it took effect. It answers so until the plan is cancelled, and refuses
+// the report for good after that. The later steps of the plan must wait: were they accepted, the plan would be
+// completed, a completed plan cannot be cancelled, and the robot would get no further plan.
+const ReportOutcomeUnknown = "report effect outcome unknown; reconcile"
+
 func CheckReportACK(req *tp.ReportDecisionRequest, r *tp.ReportDecisionResponse, issuer bool) error {
 	if r == nil {
 		return ErrReceipt

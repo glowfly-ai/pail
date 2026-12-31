@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>pail_action_observer</name>
+  <version>0.2.11</version>
+  <description>PAIL action observer: records what the robot was observed to do while a permit was live; reads only, off without a configuration</description>
+  <maintainer email="security@glowfly.ai">Glowfly</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>pail_msgs</depend>
+  <!-- the start-up check that the start script loads -->
+  <exec_depend>pail_deploy_guard</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

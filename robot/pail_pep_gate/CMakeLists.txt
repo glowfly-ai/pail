@@ -214,7 +214,7 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   foreach(tb7 gate_evidence gate_profile gate_deadman_seal gate_polclass gate_passthrough
               gate_step_consume gate_lookup_consume recheck_boundary stop_report_wiring
               command_step_boundary clock_notice_wiring step_complete_input
-              step_complete_guards g61_background_fetch)
+              step_complete_guards g61_background_fetch gate_links self_measure_node)
     add_executable(test_${tb7}
       test/test_${tb7}.cpp
       ${TB7_SOURCES}
@@ -260,6 +260,11 @@ if(PAIL_ENABLE_GRPC AND BUILD_TESTING)
   set_tests_properties(step_complete_input PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=53")
   set_tests_properties(step_complete_guards PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=54")
   set_tests_properties(g61_background_fetch PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=55" TIMEOUT 300)
+  # 0.2.11: link guard and unheard output (test/test_gate_links.cpp); 14 node starts and one 3 s log-rate row.
+  set_tests_properties(gate_links PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=56" TIMEOUT 180)
+  # 0.2.11: what the node attests and what attesting costs in memory (test/test_self_measure_node.cpp): one node
+  # start against a token service inside the test, three periodic attestations 2 s apart.
+  set_tests_properties(self_measure_node PROPERTIES ENVIRONMENT "ROS_DOMAIN_ID=59" TIMEOUT 120)
   # GDA (0.2.8 row 63): the lookup battery also under the stated 0.2.7 mode (the default is now `background`
   # when a token service is configured).
   add_test(NAME gate_lookup_consume_per_command COMMAND test_gate_lookup_consume per_command)
@@ -369,6 +374,11 @@ if(BUILD_TESTING)
   target_include_directories(test_attestation_worker PRIVATE include)
   target_link_libraries(test_attestation_worker Threads::Threads)
   add_test(NAME attestation_worker COMMAND test_attestation_worker)
+  # 0.2.11: the gate hashes its own program file in pieces for attestation (self_measure.hpp); the battery also
+  # bounds the memory that takes. libsodium and the standard library only: no rclcpp, no grpc.
+  add_executable(test_self_measure test/test_self_measure.cpp)
+  target_include_directories(test_self_measure BEFORE PRIVATE include)
+  add_test(NAME self_measure COMMAND test_self_measure)
   add_executable(test_fatal_report_worker test/test_fatal_report_worker.cpp)
   target_include_directories(test_fatal_report_worker BEFORE PRIVATE include)
   target_link_libraries(test_fatal_report_worker pail_gate::headers Threads::Threads)

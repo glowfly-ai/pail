@@ -14,6 +14,10 @@ python3 evaluation.py test-microduck --state /tmp/pail-eval-test-1
 python3 evaluation.py microduck --state /tmp/pail-eval-demo-1
 ```
 
+The offline bundle is the Microduck demo: it holds the Issuer and Microduck images and needs no
+ROS 2. The TurtleBot3 demo also needs the ROS 2 Humble gate archive of the same release
+(`PAIL-Core-Gate-Humble-<version>-linux-<arch>-image.tar`): put it beside the other image archives and run
+`load` again; without it `tb3` and `test-tb3` stop with `GATE_IMAGE_NOT_LOADED` and the file name.
 The bootstrap-only bundle requires the matching image archives supplied through
 the evaluation delivery channel; use `load --images-dir /path/to/archives`.
 It does not assume a published registry. Keep state outside the delivery and
@@ -59,7 +63,7 @@ openssl version
 
 A cold build including downloads can take 10–20 minutes or longer; cached images/layers
 can reduce it to a few minutes. CPU, architecture and network affect this substantially.
-The Core source ZIP and the offline evaluation ZIP are different deliveries. The latter includes runtime images. Explicit source builds still require toolchains and dependencies; disk use exceeds archive size.
+The Core source ZIP and the offline evaluation ZIP are different deliveries. The latter includes the Issuer and Microduck images; the TurtleBot3 gate image is a separate archive. Explicit source builds still require toolchains and dependencies; disk use exceeds archive size.
 
 
 ### Windows with WSL2: filesystem matters
@@ -113,7 +117,7 @@ python3 examples/tb3/demo_scenes.py      # optional, second terminal: runs and j
 
 If you received the **evaluation delivery**, do not build: its launcher starts the same
 console on the supplied images, offline (`python3 evaluation.py tb3 --state /tmp/pail-tb3-live`,
-see the delivery README §4). `demo.py build` is the path for a source checkout with internet.
+see the delivery README §4), once the Humble gate archive is loaded beside the offline bundle. `demo.py build` is the path for a source checkout with internet.
 
 `demo.py` keeps the same issuer, gate and motion bridge running, adds a simulated base and
 serves a local page where you type commands such as `forward 1 m` and see each decision.

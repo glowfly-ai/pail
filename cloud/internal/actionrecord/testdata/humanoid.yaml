@@ -1,0 +1,14 @@
+version: 1
+robot_id: robot-04
+robot_class: humanoid
+settle_s: 5
+channels:
+  - {id: body, kind: base_motion, topic: /odom, type: nav_msgs/msg/Odometry, source: state_estimator, basis: estimated, stop: true, still: {linear_mps: 0.03, angular_rps: 0.05}, dead_band: {distance_m: 0.02, yaw_rad: 0.03}, uncertainty: {linear_mps: 0.05, angular_rps: 0.05}, max_gap_ms: 500}
+  - {id: left_arm, kind: joint_group, topic: /joint_states, type: sensor_msgs/msg/JointState, joints: [l_shoulder_pitch, l_shoulder_roll, l_elbow, l_wrist], source: joint_encoder, basis: measured, stop: true, still: {joint_rps: 0.02}, dead_band: {joint_rad: 0.005}, uncertainty: {joint_rps: 0.02, joint_rad: 0.005}, max_gap_ms: 200}
+  - {id: right_arm, kind: joint_group, topic: /joint_states, type: sensor_msgs/msg/JointState, joints: [r_shoulder_pitch, r_shoulder_roll, r_elbow, r_wrist], source: joint_encoder, basis: measured, stop: true, still: {joint_rps: 0.02}, dead_band: {joint_rad: 0.005}, uncertainty: {joint_rps: 0.02, joint_rad: 0.005}, max_gap_ms: 200}
+  - {id: left_hand, kind: gripper, topic: /joint_states, type: sensor_msgs/msg/JointState, joints: [l_hand], source: joint_encoder, basis: measured, stop: false, max_gap_ms: 200}
+  - {id: pose, kind: posture, topic: /imu/data, type: sensor_msgs/msg/Imu, source: imu, basis: measured, stop: false, fall_deg: 60, max_gap_ms: 200}
+skills:
+  walk: [body, pose]
+  pick_left: [left_arm, left_hand, pose]
+delivered: []

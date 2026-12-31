@@ -63,6 +63,12 @@ record	RecordGraphMutation	50
 record	RecordContextProvenance	51
 record	RecordAttestation	60
 record	RecordConfigSealed	61
+record	RecordSoftwareInventory	62
+# 2026-12-22: observed motion, and the files the issuer trusts
+record	RecordActionObserved	63
+record	RecordIssuerInputs	64
+# 2026-12-26: the mode each robot is registered in (one issuer, enforce and observe)
+record	RecordRobotMode	65
 record	RecordLeaseGranted	70
 record	RecordLeaseReconciled	71
 record	RecordFleetCensus	72

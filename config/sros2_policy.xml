@@ -101,6 +101,35 @@
       </profiles>
     </enclave>
 
+    <!-- Action observer: records what the robot was observed to do while a permit was live. It subscribes only: no
+         topic in its publish list can move the robot or tell the gate anything. The robot maker adds the topics that
+         /etc/pail-oem/action_observation.yaml names here, as subscribe rules.
+         The number in the name is chosen, not counted: with it the participant's GUID starts with ffffffff, the highest
+         of all enclaves, so in the SROS 2 handshake the observer answers and the others ask. The asking side must send
+         its last message within about 1.2 s; a program that starts late with many handshakes at once misses that on a
+         small computer. See scripts/sros2_handshake_order.py. -->
+    <enclave path="/action_observer_1496780342">
+      <profiles>
+        <profile ns="/" node="pail_action_observer">
+          <topics publish="ALLOW">
+            <topic>rosout</topic>
+            <topic>parameter_events</topic>
+          </topics>
+          <topics subscribe="ALLOW">
+            <topic>pail/permit</topic>
+            <topic>pail/gate_state</topic>
+            <topic>drive_cmd_vel</topic>
+            <topic>joint_states</topic>
+            <topic>odom</topic>
+            <topic>parameter_events</topic>
+          </topics>
+          <services reply="ALLOW">
+            <service>~/*</service>
+          </services>
+        </profile>
+      </profiles>
+    </enclave>
+
     <!-- OEM planner: may command, may observe the gate verdict. Nothing else. -->
     <enclave path="/oem_planner">
       <profiles>

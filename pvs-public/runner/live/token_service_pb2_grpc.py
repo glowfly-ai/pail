@@ -62,6 +62,16 @@ class TokenServiceStub:
                 request_serializer=token__service__pb2.SealConfigRequest.SerializeToString,
                 response_deserializer=token__service__pb2.SealConfigResponse.FromString,
                 _registered_method=True)
+        self.ReportSoftware = channel.unary_unary(
+                '/pail.token.v1.TokenService/ReportSoftware',
+                request_serializer=token__service__pb2.ReportSoftwareRequest.SerializeToString,
+                response_deserializer=token__service__pb2.ReportSoftwareResponse.FromString,
+                _registered_method=True)
+        self.ReportActions = channel.unary_unary(
+                '/pail.token.v1.TokenService/ReportActions',
+                request_serializer=token__service__pb2.ReportActionsRequest.SerializeToString,
+                response_deserializer=token__service__pb2.ReportActionsResponse.FromString,
+                _registered_method=True)
 
 
 class TokenServiceServicer:
@@ -112,6 +122,24 @@ class TokenServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ReportSoftware(self, request, context):
+        """The robot agent's optional software_inventory module reports what it
+        measured of the machine manufacturer's software. Evidence only: it never
+        changes authorization, attestation or the epoch.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ReportActions(self, request, context):
+        """The robot agent hands over what the action observer saw the robot do while
+        a permit was live (oss/spec/ACTION_RECORD.md). Evidence only: it never
+        changes authorization, attestation or the epoch.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TokenServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -139,6 +167,16 @@ def add_TokenServiceServicer_to_server(servicer, server):
                     servicer.SealConfig,
                     request_deserializer=token__service__pb2.SealConfigRequest.FromString,
                     response_serializer=token__service__pb2.SealConfigResponse.SerializeToString,
+            ),
+            'ReportSoftware': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReportSoftware,
+                    request_deserializer=token__service__pb2.ReportSoftwareRequest.FromString,
+                    response_serializer=token__service__pb2.ReportSoftwareResponse.SerializeToString,
+            ),
+            'ReportActions': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReportActions,
+                    request_deserializer=token__service__pb2.ReportActionsRequest.FromString,
+                    response_serializer=token__service__pb2.ReportActionsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -276,6 +314,60 @@ class TokenService:
             '/pail.token.v1.TokenService/SealConfig',
             token__service__pb2.SealConfigRequest.SerializeToString,
             token__service__pb2.SealConfigResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReportSoftware(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/pail.token.v1.TokenService/ReportSoftware',
+            token__service__pb2.ReportSoftwareRequest.SerializeToString,
+            token__service__pb2.ReportSoftwareResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReportActions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/pail.token.v1.TokenService/ReportActions',
+            token__service__pb2.ReportActionsRequest.SerializeToString,
+            token__service__pb2.ReportActionsResponse.FromString,
             options,
             channel_credentials,
             insecure,
